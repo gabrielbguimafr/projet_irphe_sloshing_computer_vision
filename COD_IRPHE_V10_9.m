@@ -58,8 +58,8 @@ CALIBRAR_PAREDES = false;   % mude para false após a primeira calibração
 % Offsets default (px do centro até cada parede interna).
 % Usados apenas se o .mat não existir e CALIBRAR_PAREDES = false.
 % Sinal: esquerda é negativo, direita é positivo.
-offset_L_default = -574;   % ajuste com base na geometria do seu setup
-offset_R_default =  582;
+offset_L_default = -586;   % ajuste com base na geometria do seu setup
+offset_R_default =  574;
 
 % Margem de proteção (px) dentro de cada parede calibrada.
 % Pequena (5-10 px) apenas para lidar com o menisco na parede de vidro.
@@ -71,11 +71,27 @@ alpha_vis    = 0.55;
 
 % --- Limite vertical da busca (exclui os dots de rastreamento) ---
 % Cálculo: y_dot_min - y_min - 50 = 1848 - 990 - 50 = 808
-y_max_busca_roi = 808;
+% y_max_busca_roi = 500;
+y_max_busca_roi = 620;
+
+% Limite vertical por frequência (opcional).
+% Frequências nesta tabela substituem y_max_busca_roi para aquela freq.
+% Útil quando a zona preta do fundo atrai o perfil em algumas gravações.
+% Formato: {'freq_string', y_max_em_px_da_ROI; ...}
+% Frequências não listadas usam y_max_busca_roi (valor acima).
+y_max_busca_freq = {
+    '0900', 547;
+    '0910', 547;
+    '0920', 547;
+    '0930', 547;
+    '0940', 547;
+    '0950', 547;
+    '0960', 547;
+};  % <-- ajuste quais frequências e qual limite
 
 % --- Dimensões físicas do tanque ---
 w_tanque_mm  = 500;
-h_agua_mm    = 400;
+h_agua_mm    = 146.5;
 
 dist_dots_mm = NaN;   % distância real entre dots (mm) — preencha se souber
 y_ref_override = NaN; % sobrescrita manual de y_ref_local (px na ROI)
@@ -85,31 +101,45 @@ y_ref_override = NaN; % sobrescrita manual de y_ref_local (px na ROI)
 % =========================================================================
 
 % --- ROI principal (janela da superfície livre) ---
-y_min = 990;  y_max = 2000;
-x_min = 380;  x_max = 1580;
+y_min = 1530;
+y_max = 2336;
+x_min = 170;  x_max = 1380;
 
 w_roi = x_max - x_min + 1;   % Largura da ROI: 1081 px
 h_roi = y_max - y_min + 1;   % Altura da ROI:  1011 px
 
 % --- ROI secundária (faixa com os pontos de rastreamento) ---
-y_dot_min = 1848;
-y_dot_max = 1951;
+y_dot_min = 1790;
+y_dot_max = 1870;
 x_dot_min = x_min;
 x_dot_max = x_max;
 
 % --- Paths ---
-freq = {'0900','0905','0910','0915','0920','0925','0930','0935', ...
-        '0940','0945','0950','0955','0960','0970','0980','0990','1000','1010'};
+% freq = {'0900','0905','0910','0915','0920','0925','0930','0935', ...
+%         '0940','0945','0950','0955','0960','0970','0980','0990','1000','1010'};
+freq = {'0900','0910','0920','0930', '0940','0950','0960','0970','0980','0990',...
+        '1000','1010','1030','1050','1070','1090','1110'};
+% freq = {'0970','0980','0990',...
+%         '1000','1010','1030','1050','1070','1090','1110'};
+
 % freq = {'1000d'};
-output_folder     = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\imagens\';
-output_folder_dat = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\dados_brutos\';
+output_folder     = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\imagens\';
+output_folder_dat = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\dados_brutos\';
 
 % =========================================================================
 % BLOCO 2 — JANELAS TEMPORAIS (regime estacionário)
 %         0900  0905 0910 0915 0920 0925 0930 0935 0940 0945 0950 0955 0960 0970 0980 0990 1000 1010
+%         0900  0910 0920 0930 0940 0950 0960 0970 0980 0990 1000 1010 1030 1050 1070 1090 1110  
 % =========================================================================
-t_inicio = [90,   90,  60,  50,  50,  50,  50,  60,  50,  60,  90,  60,  50,  40,  40,  40,  40,  40];
-t_final  = [140, 140, 110,  90,  90,  95,  95,  95,  80,  80, 140, 100,  80,  60,  60,  65,  70,  65];
+% t_inicio = [90,   90,  60,  50,  50,  50,  50,  60,  50,  60,  90,  60,  50,  40,  40,  40,  40,  40];
+% t_final  = [140, 140, 110,  90,  90,  95,  95,  95,  80,  80, 140, 100,  80,  60,  60,  65,  70,  65];
+
+%         0900  0910 0920 0930 0940 0950 0960 0970 0980 0990 1000 1010 1030 1050 1070 1090 1110
+t_inicio = [40,   15,  30,  40,  40,  40,  40,  70,  70,  70,  70,  40,   5,   5,   5,   5,   5];
+t_final  = [90,   60,  60,  65,  60,  60,  59, 120, 120, 120, 140,  60,  20,  30,  32,  31,  30];
+% t_inicio = [ 10,  10,  15,  15,  10,   5,   5,   5,   5,   5];
+% t_final  = [ 120, 120, 120, 140,  60,  20,  30,  32,  31,  30];
+
 % t_inicio = [10];
 % t_final  = [90];
 % =========================================================================
@@ -130,6 +160,7 @@ media_altura_mm_array         = zeros(length(freq), 1);
 media_deslocamento_cm_array   = zeros(length(freq), 1);
 fase_graus_array              = zeros(length(freq), 1);
 amplitude_total_cm_pct_array  = zeros(length(freq), 1);
+
 % Amplitudes da superfície livre em % da largura do tanque
 media_crista_pct_array        = zeros(length(freq), 1);   % ζ_crista / w * 100  (positivo)
 media_vale_pct_array          = zeros(length(freq), 1);   % |ζ_vale|  / w * 100 (positivo)
@@ -158,7 +189,7 @@ elseif CALIBRAR_PAREDES
     fprintf('\n>>> CALIBRAÇÃO DAS PAREDES (offsets) <<<\n');
 
     % Lê o 1º vídeo e um frame representativo com o tanque estático
-    vid_cal   = VideoReader(["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\064_" + freq(1) + ".mp4"]);
+    vid_cal   = VideoReader(["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_" + freq(1) + ".mp4"]);
     fr_cal    = read(vid_cal, 5);   % frame 5: tanque ainda em repouso
 
     % Detecta o centro dos dots nesse frame (mesmo algoritmo da PARTE 1)
@@ -247,8 +278,8 @@ for j = 1:length(freq)
         % Ajuste x_min_roi e x_max_roi com base na sua ROI menor que funcionou.
         % x_min_roi = 435;   % <-- valor da ROI menor que funcionou para ressonância
         % x_max_roi = 1535;  % <-- valor da ROI menor que funcionou para ressonância
-        x_min_roi = 380;   % <-- valor da ROI menor que funcionou para ressonância
-        x_max_roi = 1580;  % <-- valor da ROI menor que funcionou para ressonância
+        x_min_roi = x_min;   % <-- valor da ROI menor que funcionou para ressonância
+        x_max_roi = x_max;  % <-- valor da ROI menor que funcionou para ressonância
         fprintf('  [ROI adaptativa] Frequência %s → ROI reduzida x=[%d,%d]\n', ...
             freq{j}, x_min_roi, x_max_roi);
     else
@@ -260,8 +291,17 @@ for j = 1:length(freq)
     % Dimensões da ROI ativa para este vídeo
     w_roi_ativo = x_max_roi - x_min_roi + 1;
     h_roi_ativo = y_max - y_min + 1;   % altura não muda
+    
+    % y_max_busca_ativo: usa override da tabela se disponível, senão default
+    y_max_busca_ativo = y_max_busca_roi;
+    idx_ymax = find(strcmp(y_max_busca_freq(:,1), freq{j}));
+    if ~isempty(idx_ymax)
+        y_max_busca_ativo = y_max_busca_freq{idx_ymax, 2};
+        fprintf('  [y_max filtro] Freq %s → y_max_busca = %d px (default=%d)\n', ...
+            freq{j}, y_max_busca_ativo, y_max_busca_roi);
+    end
 
-    nom_video = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\064_" + freq(j) + ".mp4"];
+    nom_video = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_" + freq(j) + ".mp4"];
     video     = VideoReader(nom_video);
     nFrames   = floor(video.Duration * video.FrameRate);
 
@@ -295,7 +335,8 @@ for j = 1:length(freq)
     props_R_cal = regionprops(bin_R_cal, 'Centroid','Area','Eccentricity');
     idx_R_cal   = find([props_R_cal.Area] > 20 & [props_R_cal.Area] < 600 & [props_R_cal.Eccentricity] < 0.9);
 
-    px_to_mm_video = 0.437062937;   % valor legado (fallback)
+    % px_to_mm_video = 0.437062937;   % valor legado (fallback)
+    px_to_mm_video = 0.431034482758620;
 
     if ~isnan(dist_dots_mm) && ~isempty(idx_L_cal) && ~isempty(idx_R_cal)
         [~, iL] = max([props_L_cal(idx_L_cal).Area]);
@@ -319,35 +360,39 @@ for j = 1:length(freq)
     % BLOCO 4.2 — y_ref_local: calibrado UMA UNICA VEZ nos primeiros
     % frames do 1o video (tanque em repouso garantido). A camera nao
     % se move entre videos, entao o mesmo valor e valido para todos.
+
     if ~isnan(y_ref_override)
+        y_ref_override = 442 %769
         y_ref_local = y_ref_override;
         if j == 1
             fprintf('  y_ref_local = %d px  [manual, fixo para todos os vídeos]\n', y_ref_local);
         end
 
     elseif j == 1
-        n_frames_calib = 3;
-        perfis_calib   = NaN(n_frames_calib, w_roi_ativo);
-
-        for k_calib = 1:n_frames_calib
-            fr_c   = read(video, k_calib);
-            gr_c   = fr_c(:,:,1);
-            roi_c  = gr_c(y_min:y_max, x_min_roi:x_max_roi);
-            filt_c = imgaussfilt(roi_c, 2);
-            bw_c   = bwareaopen(imdilate(edge(filt_c,'Canny',[0.02 0.1]), strel('line',5,0)), 50);
-            p_c    = NaN(1, w_roi_ativo);
-            for col = 1:w_roi_ativo
-                idx_col = find(bw_c(1:y_max_busca_roi, col), 1, 'first');
-                if ~isempty(idx_col), p_c(col) = idx_col; end
-            end
-            p_c = fillmissing(filloutliers(p_c,'linear','movmedian',30),'pchip');
-            perfis_calib(k_calib, :) = p_c;
-        end
-
-        perfil_medio_calib = median(perfis_calib, 1, 'omitnan');
-        y_ref_local = round(median(perfil_medio_calib, 'omitnan'));
-
-        fprintf('  y_ref_local = %d px  [calibrado no 1o video, fixo para todos]\n', y_ref_local);
+        y_ref_override = 442 %769
+        y_ref_local = y_ref_override;
+        % n_frames_calib = 3;
+        % perfis_calib   = NaN(n_frames_calib, w_roi_ativo);
+        % 
+        % for k_calib = 1:n_frames_calib
+        %     fr_c   = read(video, k_calib);
+        %     gr_c   = fr_c(:,:,1);
+        %     roi_c  = gr_c(y_min:y_max, x_min_roi:x_max_roi);
+        %     filt_c = imgaussfilt(roi_c, 2);
+        %     bw_c   = bwareaopen(imdilate(edge(filt_c,'Canny',[0.02 0.1]), strel('line',5,0)), 50);
+        %     p_c    = NaN(1, w_roi_ativo);
+        %     for col = 1:w_roi_ativo
+        %         idx_col = find(bw_c(1:y_max_busca_roi, col), 1, 'first');
+        %         if ~isempty(idx_col), p_c(col) = idx_col; end
+        %     end
+        %     p_c = fillmissing(filloutliers(p_c,'linear','movmedian',30),'pchip');
+        %     perfis_calib(k_calib, :) = p_c;
+        % end
+        % 
+        % perfil_medio_calib = median(perfis_calib, 1, 'omitnan');
+        % y_ref_local = round(median(perfil_medio_calib, 'omitnan'));
+        % 
+        % fprintf('  y_ref_local = %d px  [calibrado no 1o video, fixo para todos]\n', y_ref_local);
     end
     y_ref_array(j) = y_ref_local;
 
@@ -506,7 +551,7 @@ for j = 1:length(freq)
                 end
 
                 y1 = max(5,               round(ref_col - janela_busca));
-                y2 = min(y_max_busca_roi, round(ref_col + janela_busca));
+                y2 = min(y_max_busca_ativo, round(ref_col + janela_busca));
                 if y2 <= y1, continue; end
 
                 V_win    = double(V_roi(y1:y2, col));
@@ -528,7 +573,7 @@ for j = 1:length(freq)
             for col = col_L_frame:col_R_frame
                 if ~isnan(perfil(col))
                     row_surf = max(1, min(h_roi_ativo, round(perfil(col))));
-                    mascara_liq(row_surf:min(y_max_busca_roi,h_roi_ativo), col) = true;
+                    mascara_liq(row_surf:min(y_max_busca_ativo, h_roi_ativo), col) = true;
                 end
             end
             roi_vis = frame_roi_rgb;
@@ -544,7 +589,7 @@ for j = 1:length(freq)
 
             perfil = NaN(1, w_roi_ativo);
             for col = col_L_frame:col_R_frame
-                idx = find(bw(1:y_max_busca_roi, col), 1, 'first');
+                idx = find(bw(1:y_max_busca_ativo, col), 1, 'first');
                 if ~isempty(idx), perfil(col) = idx; end
             end
 
@@ -658,7 +703,7 @@ for j = 1:length(freq)
             maior_amp_por_frame(k) = max(delta_h, [], 'omitnan');
             menor_amp_por_frame(k) = min(delta_h, [], 'omitnan');
         end
-
+        
         % ==================================================================
         % PARTE 5: VISUALIZAÇÃO FRAME A FRAME (controlada por MOSTRAR_FRAMES)
         % ==================================================================
@@ -753,7 +798,7 @@ for j = 1:length(freq)
     cm_janela   = deslocamento_cm(frame_inicial:frame_final);
     offset_dc   = mean(cm_janela, 'omitnan');
     deslocamento_cm_corrigido = deslocamento_cm - offset_dc;
-
+    
     fprintf('  Offset DC CM removido: %.4f mm | ref_dots_x: %.2f px\n', ...
         offset_dc, ref_dots_x_calculada);
 
@@ -930,8 +975,11 @@ end % fim do loop de frequências
 % Eixo X: freq_num = Omega (0.900–1.010, normalizado pela frequência natural)
 % =========================================================================
 
-freq_num = [0.900, 0.905, 0.910, 0.915, 0.920, 0.925, 0.930, 0.935, ...
-            0.940, 0.945, 0.950, 0.955, 0.960, 0.970, 0.980, 0.990, 1.000, 1.010];
+% freq_num = [0.900, 0.905, 0.910, 0.915, 0.920, 0.925, 0.930, 0.935, ...
+%             0.940, 0.945, 0.950, 0.955, 0.960, 0.970, 0.980, 0.990, 1.000, 1.010];
+
+freq_num = [0900,0910,0920,0930, 0940,0950,0960,0970,0980,0990,...
+        1000,1010,1030,1050,1070,1090,1110];
 
 % F4: Curva de resposta da superfície livre
 %     Eixo Y: ζ/w (%)  — cristas e vales (magnitudes)

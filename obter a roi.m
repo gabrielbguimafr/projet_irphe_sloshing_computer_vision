@@ -1,6 +1,6 @@
 clear all
 % Ler o primeiro frame do vídeo
-video = VideoReader('C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\064_0900.mp4');
+video = VideoReader('C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\faraday.mp4');
 frame = read(video, 1);
 
 % Mostrar o frame
