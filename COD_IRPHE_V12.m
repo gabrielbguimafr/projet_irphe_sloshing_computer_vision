@@ -1,27 +1,17 @@
 % =========================================================================
-% COD_IRPHE_V10_3.m
+% COD_IRPHE_V12.m
 % Análise de sloshing por visão computacional
 %
-% V10.3 — Margem interna de parede + consistência temporal por coluna
+% O escopo principal mantém apenas a seleção de parâmetros, o cálculo
+% pesado e o salvamento das séries. Features externalizadas em funções
+% (mesma pasta):
+%   calibrar_paredes.m     — calibração interativa das paredes
+%   obter_roi_adaptativa.m — ROI horizontal por frequência
+%   obter_y_max_busca.m    — limite vertical de busca por frequência
+%   plot_*.m               — uma função por gráfico (reutilizáveis para
+%                            re-plotar a partir dos .dat salvos)
 %
-% Correções em relação ao V10:
-%   V10.3-A: margem_parede_px — nas N colunas internas de cada parede,
-%            a detecção é deliberadamente apagada (→ NaN) e o perfil é
-%            reconstruído por interpolação espacial a partir das colunas
-%            interiores válidas. Isso elimina a aberração gerada pelo
-%            gradiente vertical da parede de vidro/acrílico.
-%   V10.3-B: consistência temporal por COLUNA — além do check global de
-%            jump_threshold, cada coluna individualmente é comparada com
-%            o frame anterior. Colunas que saltaram mais de max_salto_col
-%            são revertidas antes do filtro espacial, evitando que um
-%            único pico contamine as colunas vizinhas via interpolação.
-%
-% Bugs corrigidos no V10 (mantidos):
-%   Bug 1 — denominador dinâmico no cálculo do CM.
-%   Bug 2 — paredes rastreadas dinamicamente via dots.
-%   Bug 3 — detecção por gradiente do canal V (brilho HSV).
-%
-% Autor: Gabriel — V10, Abril 2025
+% Autor: Gabriel
 % =========================================================================
 
 clear all; close all;
@@ -34,10 +24,10 @@ MOSTRAR_FRAMES = false;
 
 % --- Modo de detecção da superfície livre ---
 % 'hsv'   → gradiente do canal V (brilho HSV) — recomendado para este setup
-% 'canny' → Canny original do V9.2 — fallback / comparação
+% 'canny' → detecção por Canny — fallback / comparação
 MODO_DETECCAO = 'hsv';
 
-% --- Calibração das paredes por OFFSET (sistema novo V10.4) ---
+% --- Calibração das paredes por OFFSET ---
 %
 % Lógica: os dots de rastreamento definem o centro do tanque em cada frame.
 % A posição de cada parede interna é constante no referencial do tanque,
@@ -93,17 +83,13 @@ t_motor_para = 20.0;
 t_repouso = 9999;
 
 % --- Limite vertical da busca (superfície ABAIXO dos dots no setup 1465) ---
-% No setup 1465 a superfície em repouso fica em torno de y ≈ 332 px da ROI
-% (h_roi = 686). Os dots ocupam rows ~140-240. O fundo escuro do tanque
-% começa em torno de row ~549. A busca cobre [y_dot_max - y_min + 20,
-% y_max_busca_ativo], i.e. abaixo dos dots e acima do fundo escuro.
-%
-% Equivalente ao V10_9.m antigo (h_roi=807): default 620, override 547 nas
-% freqs próximas à ressonância. Como o novo y_min subiu 121 px, os limites
-% equivalentes ficam 620-121=499 (default) e 547-121=426 (override).
+% No setup 1465 a superfície em repouso fica em torno de y ≈ 332 px da ROI.
+% Os dots ocupam rows ~140-240 e o fundo escuro do tanque começa em torno
+% de row ~549. A busca cobre [y_dot_max - y_min + 20, y_max_busca_ativo],
+% i.e. abaixo dos dots e acima do fundo escuro.
 y_max_busca_roi = 630;
 
-% Limite vertical por frequência (opcional, herdado do V10_9).
+% Limite vertical por frequência (opcional).
 % Frequências nesta tabela substituem y_max_busca_roi para aquela freq.
 % Útil quando o fundo escuro do tanque atrai o perfil em algumas gravações
 % (tipicamente próximo da ressonância, onde a amplitude do sloshing é alta
@@ -212,62 +198,16 @@ if isfile(arquivo_offsets) && ~CALIBRAR_PAREDES
         offset_L_px, offset_R_px, mid_col_calib);
 
 elseif CALIBRAR_PAREDES
-    fprintf('\n>>> CALIBRAÇÃO DAS PAREDES (offsets) <<<\n');
+    % Calibração interativa externalizada em calibrar_paredes.m
+    video_cal_paredes = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_" + freq(1) + ".mp4"];
+    params_paredes.y_min     = y_min;     params_paredes.y_max     = y_max;
+    params_paredes.x_min     = x_min;     params_paredes.x_max     = x_max;
+    params_paredes.y_dot_min = y_dot_min; params_paredes.y_dot_max = y_dot_max;
+    params_paredes.x_dot_min = x_dot_min; params_paredes.x_dot_max = x_dot_max;
 
-    % Lê o 1º vídeo e um frame representativo com o tanque estático
-    vid_cal   = VideoReader(["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_" + freq(1) + ".mp4"]);
-    fr_cal    = read(vid_cal, 5);   % frame 5: tanque ainda em repouso
+    [offset_L_px, offset_R_px, mid_col_calib] = ...
+        calibrar_paredes(video_cal_paredes, params_paredes);
 
-    % Detecta o centro dos dots nesse frame (mesmo algoritmo da PARTE 1)
-    gray_cal_full = fr_cal(:,:,1);
-    roi_d_cal = gray_cal_full(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
-    hw = floor(size(roi_d_cal,2)/2);
-
-    roi_L_c = roi_d_cal(:, 1:hw);
-    mn_L = double(min(roi_L_c(:)));
-    bin_L = imclearborder(bwareaopen(roi_L_c < (mn_L+60), 10));
-    pr_L  = regionprops(bin_L,'Centroid','Area','Eccentricity');
-    vl_L  = find([pr_L.Area]>20 & [pr_L.Area]<600 & [pr_L.Eccentricity]<0.9);
-
-    roi_R_c = roi_d_cal(:, hw+1:end);
-    mn_R = double(min(roi_R_c(:)));
-    bin_R = imclearborder(bwareaopen(roi_R_c < (mn_R+60), 10));
-    pr_R  = regionprops(bin_R,'Centroid','Area','Eccentricity');
-    vl_R  = find([pr_R.Area]>20 & [pr_R.Area]<600 & [pr_R.Eccentricity]<0.9);
-
-    if ~isempty(vl_L) && ~isempty(vl_R)
-        [~,iL] = max([pr_L(vl_L).Area]);
-        [~,iR] = max([pr_R(vl_R).Area]);
-        cx_L_c = pr_L(vl_L(iL)).Centroid(1);
-        cx_R_c = pr_R(vl_R(iR)).Centroid(1) + hw;
-        mid_global_calib = (cx_L_c + cx_R_c)/2 + x_dot_min - 1;
-    else
-        mid_global_calib = (x_dot_min + x_dot_max) / 2;
-        warning('Dots não detectados no frame de calibração — usando centro da ROI.');
-    end
-    mid_col_calib = round(mid_global_calib - x_min + 1);
-    fprintf('  Centro do tanque no frame de calibração: col %d (px na ROI)\n', mid_col_calib);
-
-    % Exibe o frame da ROI e pede 2 cliques nas paredes internas
-    roi_rgb_cal = fr_cal(y_min:y_max, x_min:x_max, :);
-    fig_c = figure('Name', ...
-        '1º clique = borda INTERNA da parede ESQUERDA  |  2º clique = borda INTERNA da parede DIREITA', ...
-        'NumberTitle','off','MenuBar','none');
-    imshow(roi_rgb_cal);
-    hold on;
-    xline(mid_col_calib, 'g--', 'LineWidth', 1.5);
-    title({'Clique na borda INTERNA da parede esquerda, depois na direita'; ...
-           'A linha verde é o centro detectado pelos dots'}, 'FontSize', 11);
-
-    fprintf('  Aguardando 2 cliques na figura...\n');
-    [x_clicks, ~] = ginput(2);
-    close(fig_c);
-
-    x_clicks = sort(x_clicks);   % garante ordem esq < dir
-    offset_L_px = round(x_clicks(1) - mid_col_calib);   % negativo
-    offset_R_px = round(x_clicks(2) - mid_col_calib);   % positivo
-
-    fprintf('  Offsets calibrados: L=%+d px | R=%+d px\n', offset_L_px, offset_R_px);
     save(arquivo_offsets, 'offset_L_px', 'offset_R_px', 'mid_col_calib');
     fprintf('  Salvos em: %s\n\n', arquivo_offsets);
 
@@ -350,36 +290,16 @@ for j = 1:length(freq)
     % =====================================================================
     freqs_roi_pequena = {'0950', '0955','0960','0970','0980','0990','1000','1010'};   % <-- adicione aqui outras se necessário
 
-    if ismember(freq{j}, freqs_roi_pequena)
-        % ROI reduzida: exclui as extremidades onde a onda vertical
-        % gera gradientes espúrios nas colunas próximas às paredes.
-        % Ajuste x_min_roi e x_max_roi com base na sua ROI menor que funcionou.
-        % x_min_roi = 435;   % <-- valor da ROI menor que funcionou para ressonância
-        % x_max_roi = 1535;  % <-- valor da ROI menor que funcionou para ressonância
-        x_min_roi = x_min;   % <-- valor da ROI menor que funcionou para ressonância
-        x_max_roi = x_max;  % <-- valor da ROI menor que funcionou para ressonância
-        fprintf('  [ROI adaptativa] Frequência %s → ROI reduzida x=[%d,%d]\n', ...
-            freq{j}, x_min_roi, x_max_roi);
-    else
-        % ROI padrão definida no BLOCO 1
-        x_min_roi = x_min;
-        x_max_roi = x_max;
-    end
+    % ROI horizontal adaptativa (externalizada em obter_roi_adaptativa.m)
+    [x_min_roi, x_max_roi] = obter_roi_adaptativa(freq{j}, x_min, x_max, freqs_roi_pequena);
 
     % Dimensões da ROI ativa para este vídeo
     w_roi_ativo = x_max_roi - x_min_roi + 1;
     h_roi_ativo = y_max - y_min + 1;   % altura não muda
 
-    % y_max_busca_ativo: usa override da tabela se disponível, senão default.
-    % Mantém o sistema do V10_9 — algumas freqs (perto da ressonância) precisam
-    % de limite mais apertado para o fundo escuro do tanque não atrair o perfil.
-    y_max_busca_ativo = y_max_busca_roi;
-    idx_ymax = find(strcmp(y_max_busca_freq(:,1), freq{j}));
-    if ~isempty(idx_ymax)
-        y_max_busca_ativo = y_max_busca_freq{idx_ymax, 2};
-        fprintf('  [y_max filtro] Freq %s → y_max_busca = %d px (default=%d)\n', ...
-            freq{j}, y_max_busca_ativo, y_max_busca_roi);
-    end
+    % Limite vertical de busca (externalizado em obter_y_max_busca.m): usa
+    % override da tabela se disponível, senão o default y_max_busca_roi.
+    y_max_busca_ativo = obter_y_max_busca(freq{j}, y_max_busca_roi, y_max_busca_freq);
 
     nom_video = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_" + freq(j) + ".mp4"];
     video     = VideoReader(nom_video);
@@ -436,14 +356,10 @@ for j = 1:length(freq)
     px_to_mm_array(j) = px_to_mm_video;
 
     % =====================================================================
-    % BLOCO 4.2 — y_ref_local: calibrado UMA UNICA VEZ nos primeiros
-    % frames do 1o video (tanque em repouso garantido). A camera nao
-    % se move entre videos, entao o mesmo valor e valido para todos.
-
-    % =====================================================================
     % BLOCO 4.2 — y_ref_local e px_to_mm vindos da calibração (BLOCO 3.7)
     % Os valores são fixos para todos os vídeos da sessão — calculados
-    % uma única vez a partir do vídeo de decaimento em repouso.
+    % uma única vez a partir do vídeo de decaimento em repouso. A câmera
+    % não se move entre vídeos, então o mesmo valor é válido para todos.
     % =====================================================================
     y_ref_array(j)    = y_ref_local;
     px_to_mm_video    = px_to_mm_calib;
@@ -636,7 +552,7 @@ for j = 1:length(freq)
             roi_vis = frame_roi_rgb;
 
         else
-            % --- Modo Canny (fallback / V9.2 original) ---
+            % --- Modo Canny (fallback) ---
             roi_gray     = gray(y_min:y_max, x_min_roi:x_max_roi);
             roi_vis      = repmat(roi_gray, [1,1,3]);
             roi_filtered = imgaussfilt(roi_gray, 2);
@@ -656,18 +572,13 @@ for j = 1:length(freq)
         % ==================================================================
         % PARTE 3: FILTRAGEM ESPACIAL DO PERFIL
         %
-        % Abordagem direta, idêntica ao V10_1 que funcionava para todos os
-        % regimes incluindo ressonância. Os checks temporais por coluna e
-        % a lógica de perfil_estavel foram removidos — eles criavam NaN
-        % artificiais em detecções corretas (a superfície genuinamente
-        % salta >80 px entre frames a 30 Hz perto da ressonância) e
-        % propagavam erros em cascata.
-        %
-        % O filloutliers espacial (janela 25) é suficiente para rejeitar
-        % picos isolados; o pchip reconstrói as lacunas; o movmedian(21)
-        % suaviza o resultado. Só o check temporal GLOBAL é mantido: se o
-        % perfil inteiro pulou mais de jump_threshold_temporal de uma vez,
-        % é provável que seja um artefato global e usa-se o frame anterior.
+        % O filloutliers espacial (janela 25) rejeita picos isolados; o
+        % pchip reconstrói as lacunas; o movmedian(21) suaviza o resultado.
+        % Só o check temporal GLOBAL é mantido: se o perfil inteiro pulou
+        % mais de jump_threshold_temporal de uma vez, é provável que seja um
+        % artefato global e usa-se o frame anterior. (Não há check temporal
+        % por coluna: a superfície salta >80 px entre frames a 30 Hz perto
+        % da ressonância, e isso gera NaN artificiais em detecções corretas.)
         % ==================================================================
 
         % Estágio 1: rejeição de outliers espaciais
@@ -698,7 +609,7 @@ for j = 1:length(freq)
         perfil_anterior = perfil;
 
         % ==================================================================
-        % PARTE 4: CÁLCULO DO CENTRO DE MASSA (Bug 1 corrigido)
+        % PARTE 4: CÁLCULO DO CENTRO DE MASSA
         %
         % delta_h = y_ref_local - perfil
         %   Positivo: superfície acima do repouso (crista)
@@ -707,10 +618,10 @@ for j = 1:length(freq)
         % Centro de massa horizontal (momento de área):
         %   X(t) = Σ(xi · coluna_i) / Σ(coluna_i_estática)
         %
-        % Bug 1 corrigido: o denominador usa APENAS as colunas dentro das
-        % paredes do tanque (col_L_frame:col_R_frame), não toda a ROI.
-        % Isso garante que a normalização seja pela largura real do tanque,
-        % consistente com a eq. (7.1) do artigo de Bäuerlein & Avila (2021).
+        % O denominador usa APENAS as colunas dentro das paredes do tanque
+        % (col_L_frame:col_R_frame), não toda a ROI, para que a normalização
+        % seja pela largura real do tanque, consistente com a eq. (7.1) do
+        % artigo de Bäuerlein & Avila (2021).
         % ==================================================================
         delta_h = y_ref_local - perfil;   % ζ em pixels
         surface_profiles(k, :) = delta_h;
@@ -728,7 +639,7 @@ for j = 1:length(freq)
             valid(col_R_frame+1:end) = false;   % exclui fora da parede direita
 
             if any(valid)
-                % Bug 1 — denominador dinâmico: n_cols_ativas × h_est
+                % Denominador dinâmico: n_cols_ativas × h_est
                 n_cols_ativas    = sum(valid);
                 denominador_frame = n_cols_ativas * altura_estatica_px;
 
@@ -972,64 +883,42 @@ for j = 1:length(freq)
     amp_left_time_corrigido  = amp_left_time  - mean(amp_left_time(~isnan(amp_left_time)));
     amp_right_time_corrigido = amp_right_time - mean(amp_right_time(~isnan(amp_right_time)));
 
-    % F2: Amplitude esquerda/direita
-    f2 = figure('Visible', 'off');
-    subplot(2,1,1);
-    plot(tempo, amp_left_time_corrigido, 'b');
-    xlabel('Tempo (s)'); xticks(0:10:max(tempo));
-    ylabel('Amplitude (mm)'); title('Amplitude Esquerda'); grid on;
-    subplot(2,1,2);
-    plot(tempo, amp_right_time_corrigido, 'r');
-    xlabel('Tempo (s)'); xticks(0:10:max(tempo));
-    ylabel('Amplitude (mm)'); title('Amplitude Direita'); grid on;
-    saveas(f2, fullfile(output_folder, ["amp_064_freq_" + freq(j) + "_picos.png"]));
-
-    % F3: Série temporal de cristas e vales da superfície em ζ/w (%)
+    % Cristas e vales em ζ/w (%) — necessários para o plot e para o salvamento
     maior_amp_pct_time = (maior_amp_mm / w_tanque_mm) * 100;   % cristas (positivo)
     menor_amp_pct_time = (menor_amp_mm / w_tanque_mm) * 100;   % vales   (negativo)
-    f3 = figure('Visible', 'off');
-    plot(tempo, maior_amp_pct_time, 'r', 'LineWidth', 1.2); hold on;
-    plot(tempo, menor_amp_pct_time, 'b', 'LineWidth', 1.2);
-    yline(0, 'k--', 'LineWidth', 0.8);
-    xlabel('Tempo (s)'); xticks(0:10:max(tempo));
-    ylabel('\zeta/w (%)');
-    title(['\zeta/w — Cristas e Vales | Freq: ' freq{j}]);
-    legend('Cristas', 'Vales'); grid on;
-    saveas(f3, fullfile(output_folder, ["amp_064_freq_" + freq(j) + "_maior_menor.png"]));
 
-    % F5: Oscilação do CM (DC-corrigido)
-    f5 = figure('Visible', 'off');
-    plot(tempo, deslocamento_cm_corrigido, 'b', 'LineWidth', 1);
-    xlabel('Tempo (s)'); xticks(0:10:max(tempo));
-    ylabel('Deslocamento CM (mm)');
-    title(['Oscilação do CM (DC removido) | Freq: ' freq{j}]); grid on;
-    saveas(f5, fullfile(output_folder, ["movimento_cm_064_" + freq(j) + ".png"]));
+    % Plots por-vídeo (funções externalizadas, reutilizáveis offline)
+    plot_amp_lr(tempo, amp_left_time_corrigido, amp_right_time_corrigido, output_folder, freq{j});       % F2
+    plot_cristas_vales(tempo, maior_amp_pct_time, menor_amp_pct_time, output_folder, freq{j});            % F3
+    plot_cm(tempo, deslocamento_cm_corrigido, output_folder, freq{j});                                    % F5
+    plot_tanque(tempo, posicao_tanque_mm_zero, output_folder, freq{j});                                   % F_tanque
+    plot_histerese(posicao_tanque_mm_zero, deslocamento_cm_corrigido, output_folder, freq{j});            % F8
 
-    % F_tanque: Movimento do tanque
-    p_tanque = figure('Visible', 'off');
-    plot(tempo, posicao_tanque_mm_zero, 'k', 'LineWidth', 1.5);
-    xlabel('Tempo (s)'); xticks(0:10:max(tempo));
-    ylabel('Deslocamento (mm)');
-    title('Movimento do Tanque (Excitação)'); grid on;
-    saveas(p_tanque, fullfile(output_folder, ["movimento_tanque_064_" + freq(j) + ".png"]));
-
-    % F8: Ciclo de histerese (fase)
-    f8 = figure('Visible', 'off');
-    plot(posicao_tanque_mm_zero, deslocamento_cm_corrigido, 'b', 'LineWidth', 1.5);
-    xlabel('Posição do Tanque (mm)');
-    ylabel('Posição do CM (mm)');
-    title(['Ciclo de Histerese — Freq: ' freq{j}]);
-    grid on; axis equal;
-    saveas(f8, fullfile(output_folder, ["fase_ciclo_064_" + freq(j) + ".png"]));
-
-    % Salva séries temporais
+    % =====================================================================
+    % Salva séries temporais. Cada arquivo guarda [tempo, série] (Nx2),
+    % exceto onde indicado, permitindo re-plotar offline os gráficos por-
+    % vídeo: basta carregar via load('...dat') e chamar a função plot_*.
+    % =====================================================================
     data_com_tanque = [tempo', deslocamento_cm_corrigido];
     save(fullfile(output_folder_dat, "dados_movimento_cm_" + freq(j) + ".dat"), ...
         'data_com_tanque', '-ascii');
     save(fullfile(output_folder_dat, "dados_amplitudes_" + freq(j) + ".dat"), ...
         'media_maior_amp_mm_array', '-ascii');
+
+    % Movimento do tanque (Nx1, formato original preservado). O eixo de
+    % tempo é recuperável da coluna 1 de dados_movimento_cm_*.dat.
     save(fullfile(output_folder_dat, "dados_movimento_tanque_" + freq(j) + ".dat"), ...
         'posicao_tanque_mm_zero', '-ascii');
+
+    % Amplitude esquerda/direita corrigidas (F2): [tempo, esq, dir]
+    data_amp_lr = [tempo', amp_left_time_corrigido, amp_right_time_corrigido];
+    save(fullfile(output_folder_dat, "dados_amp_lr_" + freq(j) + ".dat"), ...
+        'data_amp_lr', '-ascii');
+
+    % Cristas e vales em ζ/w % (F3): [tempo, cristas, vales]
+    data_cristas_vales = [tempo', maior_amp_pct_time, menor_amp_pct_time];
+    save(fullfile(output_folder_dat, "dados_cristas_vales_" + freq(j) + ".dat"), ...
+        'data_cristas_vales', '-ascii');
 
     close all;
     clear maior_amp_mm menor_amp_mm amp_left_time amp_right_time surface_profiles ...
@@ -1052,52 +941,19 @@ freq_num = cellfun(@(f) str2double(f)/1000, freq);
 %     Eixo Y: ζ/w (%)  — cristas e vales (magnitudes)
 %     Eixo X: Ω (adimensional)
 % -------------------------------------------------------------------------
-f4 = figure('Visible', 'on');
-hold on;
-plot(freq_num, media_crista_pct_array, 'g-^', 'LineWidth', 1.5, ...
-    'MarkerFaceColor', 'g', 'MarkerSize', 6, 'DisplayName', 'Cristas');
-plot(freq_num, media_vale_pct_array,   'm-v', 'LineWidth', 1.5, ...
-    'MarkerFaceColor', 'm', 'MarkerSize', 6, 'DisplayName', 'Vales');
-xlabel('Frequência adimensional  Ω = f / f_1');
-ylabel('Amplitude  ζ/w  (%)');
-title(['Curva de Resposta da Superfície Livre  ' ...
-       sprintf('[f_1 = %.3f Hz]', f1_hz)]);
-legend('Location', 'northwest'); grid on;
-xlim([min(freq_num)*0.98, max(freq_num)*1.02]);
-ylim([0, max([media_crista_pct_array; media_vale_pct_array])*1.15 + 1]);
-saveas(f4, fullfile(output_folder, "amplitude_superficie_omega.png"));
-
+plot_curva_resposta(freq_num, media_crista_pct_array, media_vale_pct_array, f1_hz, output_folder);  % F4
 
 % -------------------------------------------------------------------------
 % F9: Diagrama de fase
 %     Esperado: ~0° para Ω<<1 ; −90° na ressonância ; ~−180° para Ω>>1
 % -------------------------------------------------------------------------
-f9 = figure('Visible', 'on');
-plot(freq_num, fase_graus_array, 'r-o', 'LineWidth', 1.5, ...
-    'MarkerFaceColor', 'r', 'MarkerSize', 4);
-hold on;
-yline(  0, 'k--', '0°',    'LabelHorizontalAlignment', 'left');
-yline(-90, 'k--', '−90°',  'LabelHorizontalAlignment', 'left');
-yline(-180,'k--', '−180°', 'LabelHorizontalAlignment', 'left');
-xlabel('Frequência adimensional  Ω = f / f_1');
-ylabel('Defasagem (graus)');
-title('Diagrama de Fase: Atraso do CM em relação ao Tanque');
-grid on; ylim([-200 20]);
-saveas(f9, fullfile(output_folder, "diagrama_fase_bode.png"));
+plot_diagrama_fase(freq_num, fase_graus_array, output_folder);   % F9
 
 % -------------------------------------------------------------------------
 % F10: Curva de resposta do CM
 %      Eixo Y: X_hat (%) = semi-amplitude do CM / largura do tanque
 % -------------------------------------------------------------------------
-f10 = figure('Visible', 'on');
-plot(freq_num, amplitude_total_cm_pct_array, 'bo', 'LineWidth', 2, ...
-    'MarkerFaceColor', 'b', 'MarkerSize', 6);
-xlabel('Frequência adimensional  Ω = f / f_1');
-ylabel('Amplitude  \hat{X}  (%)');
-title(['Oscilação do CM — X_hat (%)  ' ...
-       sprintf('[f_1 = %.3f Hz]', f1_hz)]);
-grid on;
-saveas(f10, fullfile(output_folder, "amplitude_cm_omega.png"));
+plot_curva_cm(freq_num, amplitude_total_cm_pct_array, f1_hz, output_folder);   % F10
 
 
 % =========================================================================
