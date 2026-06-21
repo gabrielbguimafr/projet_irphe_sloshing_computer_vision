@@ -1,78 +1,105 @@
-function [offset_L_px, offset_R_px, mid_col_calib] = calibrar_paredes(video_path, p)
-% CALIBRAR_PAREDES  Calibração interativa dos offsets das paredes do tanque.
+function [offset_L_px, offset_R_px, mid_col_calib, ...
+          ref_cx_L, ref_cx_R, ref_cy_L, ref_cy_R, ...
+          template_L, template_R] = calibrar_paredes(video_path, p)
+% CALIBRAR_PAREDES  Calibração interativa COMPLETA: paredes + dots + templates.
 %
-% Abre um frame representativo (tanque em repouso), detecta o centro do
-% tanque pelos dots e pede ao usuário 2 cliques nas bordas internas das
-% paredes (esquerda e direita). Retorna os offsets em px (do centro até
-% cada parede), constantes no referencial do tanque.
+% Em vez de tentar detectar os dots automaticamente (frágil em setups de
+% baixo contraste), pede 4 cliques ao usuário:
+%
+%   1) Parede ESQUERDA  (borda interna)
+%   2) Parede DIREITA   (borda interna)
+%   3) Dot ESQUERDO     (centro)
+%   4) Dot DIREITO      (centro)
+%
+% A partir disso extrai:
+%   - offset_L_px, offset_R_px  : distância do centro até cada parede
+%   - mid_col_calib             : centro do tanque (média dos dois dots clicados)
+%   - ref_cx_L, ref_cy_L        : coord do dot esquerdo (em sistema da roi_dots)
+%   - ref_cx_R, ref_cy_R        : coord do dot direito
+%   - template_L, template_R    : patches 25x25 ao redor de cada dot,
+%                                 usados pelo tracking via normxcorr2 no V12
+%
+% Templates extraídos do mesmo vídeo onde o usuário fez os cliques —
+% melhor casamento de iluminação com os vídeos de experimento.
 %
 % Entradas:
-%   video_path : caminho do vídeo usado para calibração (string/char)
-%   p          : struct com os campos de ROI necessários:
-%                  .y_min .y_max .x_min .x_max
-%                  .y_dot_min .y_dot_max .x_dot_min .x_dot_max
-%
-% Saídas:
-%   offset_L_px   : offset da parede esquerda (px, negativo)
-%   offset_R_px   : offset da parede direita  (px, positivo)
-%   mid_col_calib : coluna do centro do tanque na ROI no frame de calibração
-%
-% Extraído do BLOCO 3.5 do COD_IRPHE (fatoração V12).
+%   video_path : caminho do vídeo usado para calibração
+%   p          : struct com .y_min .y_max .x_min .x_max .y_dot_min .y_dot_max
+%                .x_dot_min .x_dot_max
 
-    fprintf('\n>>> CALIBRAÇÃO DAS PAREDES (offsets) <<<\n');
+    fprintf('\n>>> CALIBRAÇÃO INTERATIVA: PAREDES + DOTS + TEMPLATES <<<\n');
 
-    % Lê o vídeo e um frame representativo com o tanque estático
     vid_cal = VideoReader(video_path);
     fr_cal  = read(vid_cal, 5);   % frame 5: tanque ainda em repouso
 
-    % Detecta o centro dos dots nesse frame (mesmo algoritmo da PARTE 1)
-    gray_cal_full = fr_cal(:,:,1);
-    roi_d_cal = gray_cal_full(p.y_dot_min:p.y_dot_max, p.x_dot_min:p.x_dot_max);
-    hw = floor(size(roi_d_cal,2)/2);
-
-    roi_L_c = roi_d_cal(:, 1:hw);
-    mn_L = double(min(roi_L_c(:)));
-    bin_L = imclearborder(bwareaopen(roi_L_c < (mn_L+60), 10));
-    pr_L  = regionprops(bin_L,'Centroid','Area','Eccentricity');
-    vl_L  = find([pr_L.Area]>20 & [pr_L.Area]<600 & [pr_L.Eccentricity]<0.9);
-
-    roi_R_c = roi_d_cal(:, hw+1:end);
-    mn_R = double(min(roi_R_c(:)));
-    bin_R = imclearborder(bwareaopen(roi_R_c < (mn_R+60), 10));
-    pr_R  = regionprops(bin_R,'Centroid','Area','Eccentricity');
-    vl_R  = find([pr_R.Area]>20 & [pr_R.Area]<600 & [pr_R.Eccentricity]<0.9);
-
-    if ~isempty(vl_L) && ~isempty(vl_R)
-        [~,iL] = max([pr_L(vl_L).Area]);
-        [~,iR] = max([pr_R(vl_R).Area]);
-        cx_L_c = pr_L(vl_L(iL)).Centroid(1);
-        cx_R_c = pr_R(vl_R(iR)).Centroid(1) + hw;
-        mid_global_calib = (cx_L_c + cx_R_c)/2 + p.x_dot_min - 1;
-    else
-        mid_global_calib = (p.x_dot_min + p.x_dot_max) / 2;
-        warning('Dots não detectados no frame de calibração — usando centro da ROI.');
-    end
-    mid_col_calib = round(mid_global_calib - p.x_min + 1);
-    fprintf('  Centro do tanque no frame de calibração: col %d (px na ROI)\n', mid_col_calib);
-
-    % Exibe o frame da ROI e pede 2 cliques nas paredes internas
+    % ROI da imagem (onde o usuário clica) e ROI dos dots (de onde os
+    % templates são extraídos)
     roi_rgb_cal = fr_cal(p.y_min:p.y_max, p.x_min:p.x_max, :);
-    fig_c = figure('Name', ...
-        '1º clique = borda INTERNA da parede ESQUERDA  |  2º clique = borda INTERNA da parede DIREITA', ...
-        'NumberTitle','off','MenuBar','none');
-    imshow(roi_rgb_cal);
-    hold on;
-    xline(mid_col_calib, 'g--', 'LineWidth', 1.5);
-    title({'Clique na borda INTERNA da parede esquerda, depois na direita'; ...
-           'A linha verde é o centro detectado pelos dots'}, 'FontSize', 11);
+    gray_full   = fr_cal(:,:,1);
+    roi_d_cal   = gray_full(p.y_dot_min:p.y_dot_max, p.x_dot_min:p.x_dot_max);
 
-    fprintf('  Aguardando 2 cliques na figura...\n');
-    [x_clicks, ~] = ginput(2);
+    % Offset y entre a ROI principal e a ROI dos dots (para converter cliques)
+    y_offset_roi_to_dots = p.y_dot_min - p.y_min;
+
+    % Exibe e pede 4 cliques
+    fig_c = figure('Name', ...
+        'Calibração: 4 cliques — parede ESQ, parede DIR, dot ESQ, dot DIR', ...
+        'NumberTitle','off','MenuBar','none');
+    imshow(roi_rgb_cal); hold on;
+    title({'\bfClique nesta ordem (4 cliques):\rm'; ...
+           '1) Parede ESQUERDA — borda interna'; ...
+           '2) Parede DIREITA — borda interna'; ...
+           '3) Dot ESQUERDO — centro'; ...
+           '4) Dot DIREITO — centro'}, 'FontSize', 10);
+
+    fprintf('  Aguardando 4 cliques na figura...\n');
+    [x_clicks, y_clicks] = ginput(4);
     close(fig_c);
 
-    x_clicks = sort(x_clicks);   % garante ordem esq < dir
-    offset_L_px = round(x_clicks(1) - mid_col_calib);   % negativo
-    offset_R_px = round(x_clicks(2) - mid_col_calib);   % positivo
+    if length(x_clicks) < 4
+        error('calibrar_paredes: foram esperados 4 cliques, mas só %d foram dados.', length(x_clicks));
+    end
 
+    % --- Separa cliques (paredes 1-2, dots 3-4) ---
+    x_walls = sort(x_clicks(1:2));   % garante ordem esq < dir
+
+    x_dots_raw = x_clicks(3:4);
+    y_dots_raw = y_clicks(3:4);
+    [x_dots, sort_idx] = sort(x_dots_raw);
+    y_dots = y_dots_raw(sort_idx);
+
+    cx_L_roi = x_dots(1);   cy_L_roi = y_dots(1);
+    cx_R_roi = x_dots(2);   cy_R_roi = y_dots(2);
+
+    % --- Centro do tanque: média entre os dois dots ---
+    mid_col_calib = round((cx_L_roi + cx_R_roi) / 2);
+    fprintf('  Centro do tanque (média dos dots): col %d (px na ROI)\n', mid_col_calib);
+
+    % --- Offsets das paredes ---
+    offset_L_px = round(x_walls(1) - mid_col_calib);
+    offset_R_px = round(x_walls(2) - mid_col_calib);
     fprintf('  Offsets calibrados: L=%+d px | R=%+d px\n', offset_L_px, offset_R_px);
+
+    % --- Conversão de coords ROI → roi_dots (x igual quando x_dot_min == x_min) ---
+    % (em V12 isso é verdade; se diferir, ajustar aqui)
+    ref_cx_L = cx_L_roi;
+    ref_cx_R = cx_R_roi;
+    ref_cy_L = cy_L_roi - y_offset_roi_to_dots;
+    ref_cy_R = cy_R_roi - y_offset_roi_to_dots;
+    fprintf('  Dots (em coords roi_dots): L=(%.1f, %.1f) | R=(%.1f, %.1f)\n', ...
+        ref_cx_L, ref_cy_L, ref_cx_R, ref_cy_R);
+
+    % --- Extrai templates ao redor de cada dot (robusto a borda) ---
+    TPL_HALF = 12;
+    template_L = extrair_template_dot(roi_d_cal, ref_cx_L, ref_cy_L, TPL_HALF, 'L');
+    template_R = extrair_template_dot(roi_d_cal, ref_cx_R, ref_cy_R, TPL_HALF, 'R');
+
+    if ~isempty(template_L) && ~isempty(template_R)
+        fprintf('  Templates extraídos: L=%dx%d R=%dx%d px (centro nos dots clicados)\n', ...
+            size(template_L,1), size(template_L,2), size(template_R,1), size(template_R,2));
+    else
+        warning(['Templates incompletos (L vazio=%d, R vazio=%d). O dot ' ...
+                 'correspondente ficou perto da borda da roi_dots — suba ' ...
+                 'y_dot_min e recalibre.'], isempty(template_L), isempty(template_R));
+    end
 end

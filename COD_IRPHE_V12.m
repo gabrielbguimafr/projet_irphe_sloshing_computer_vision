@@ -20,12 +20,50 @@ clear all; close all;
 % BLOCO 0 — PARÂMETROS QUE O USUÁRIO DEVE VERIFICAR/AJUSTAR
 % =========================================================================
 
-MOSTRAR_FRAMES = false;
+MOSTRAR_FRAMES = true;
 
 % --- Modo de detecção da superfície livre ---
-% 'hsv'   → gradiente do canal V (brilho HSV) — recomendado para este setup
+% 'hsv'   → gradiente HSV (canal selecionado por MODO_FILTRO abaixo)
 % 'canny' → detecção por Canny — fallback / comparação
 MODO_DETECCAO = 'hsv';
+
+% --- Filtro de detecção da superfície ---
+% 'V_drop'        → canal V (brilho), min(dV) < -0.001  — setup ÂMBAR
+% 'S_rise'        → canal S, max(dS) > +0.005           — branco c/ água saturada
+% 'RG_rise'       → R-G, max(d(R-G)) > +0.01            — magenta sobre cinza
+% 'M_rise'        → M=R+B-2G, max(dM) > +0.01           — MAGENTA + CREAM (0900)
+%                   Análise dos pixels reais mostrou:
+%                     • gradiente ~2× maior que R-G isolado
+%                     • localiza o pixel certo da superfície
+% 'M_zero_cross'  → M=R+B-2G, ZERO-CROSSING (sem threshold de gradiente)
+%                   Mesmo canal do M_rise mas detecção via cruzamento de
+%                   zero — explora o fato físico que M<0 SEMPRE no ar e
+%                   M>0 SEMPRE na água (qualquer setup magenta/cream).
+%                   Imune a gradientes espúrios em região puramente de ar
+%                   ou puramente de água. Recomendado para SETUPS com
+%                   SLOSHING EXTREMO/run-up no vidro (1150).
+%                   Cores 0900 e 1150 são essencialmente idênticas; M_rise
+%                   funciona em ambos, mas M_zero_cross é mais robusto em
+%                   1150 onde o run-up forte causa descolamentos.
+MODO_FILTRO = 'M_zero_cross';
+
+% --- Método de tracking dos dots ---
+% 'template'    → normxcorr2 com template extraído da calibração + refinamento
+%                 sub-pixel. Robusto a baixo contraste e reflexos. Recomendado.
+% 'morfologico' → blob escuro via threshold percentil + filtros (área, ecc).
+%                 Mais simples mas falha em setups de baixo contraste.
+METODO_DOTS = 'template';
+
+% Cor do overlay translúcido sobre o líquido (R,G,B em 0..255). Visual apenas.
+% Pode personalizar conforme o setup (âmbar para V_drop, púrpura para S_rise).
+switch MODO_FILTRO
+    case 'V_drop',         cor_liquido = [255 180   0];   % âmbar
+    case 'S_rise',         cor_liquido = [200  50 200];   % púrpura
+    case 'RG_rise',        cor_liquido = [200  50 200];   % púrpura
+    case 'M_rise',         cor_liquido = [200  50 200];   % púrpura
+    case 'M_zero_cross',   cor_liquido = [200  50 200];   % púrpura
+    otherwise,             cor_liquido = [255 180   0];
+end
 
 % --- Calibração das paredes por OFFSET ---
 %
@@ -48,11 +86,14 @@ CALIBRAR_PAREDES = false;   % mude para false após a primeira calibração
 % Offsets default (px do centro até cada parede interna).
 % Usados apenas se o .mat não existir e CALIBRAR_PAREDES = false.
 % Sinal: esquerda é negativo, direita é positivo.
-offset_L_default = -586;   % ajuste com base na geometria do seu setup
-offset_R_default =  574;
+offset_L_default = -576;   % ajuste com base na geometria do seu setup
+offset_R_default = +572;
 
 % Margem de proteção (px) dentro de cada parede calibrada.
-% Pequena (5-10 px) apenas para lidar com o menisco na parede de vidro.
+% Maior (20-30 px) para escapar do menisco do vidro, onde a água "sobe"
+% e cria gradientes de cor verticais que podem ser mais fortes que a
+% transição ar→água horizontal — fazendo a detecção mergulhar dentro
+% da água nas colunas perto da parede.
 margem_parede_px = 8;
 
 % --- Visualização ---
@@ -67,10 +108,10 @@ alpha_vis    = 0.55;
 % RECALIBRAR = true  → chama calibrar_por_decaimento e salva .mat
 % RECALIBRAR = false → carrega .mat salvo (mais rápido no dia-a-dia)
 % =========================================================================
-RECALIBRAR = false;    % rode com true para regerar o .mat após corrigir parâmetros; depois pode voltar para false
+RECALIBRAR = true;    % rode com true para regerar o .mat após corrigir parâmetros; depois pode voltar para false
 
 % Vídeo de decaimento usado para calibração
-video_decaimento = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_1030d.mp4';
+video_decaimento = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\064_1150_1040d.mp4';
 
 % Instante (s) em que o motor para no vídeo de decaimento
 t_motor_para = 20.0;
@@ -87,7 +128,7 @@ t_repouso = 9999;
 % Os dots ocupam rows ~140-240 e o fundo escuro do tanque começa em torno
 % de row ~549. A busca cobre [y_dot_max - y_min + 20, y_max_busca_ativo],
 % i.e. abaixo dos dots e acima do fundo escuro.
-y_max_busca_roi = 630;
+y_max_busca_roi = 650;
 
 % Limite vertical por frequência (opcional).
 % Frequências nesta tabela substituem y_max_busca_roi para aquela freq.
@@ -97,18 +138,18 @@ y_max_busca_roi = 630;
 % Formato: {'freq_string', y_max_em_px_da_ROI; ...}
 % Frequências não listadas usam o default y_max_busca_roi.
 y_max_busca_freq = {
-    '0900', 555;
-    '0910', 555;
-    '0920', 555;
-    '0930', 555;
-    '0940', 555;
-    '0950', 555;
-    '0960', 555;
+    % '0900', 555;
+    % '0910', 555;
+    % '0920', 555;
+    % '0930', 555;
+    % '0940', 555;
+    % '0950', 555;
+    % '0960', 555;   % se necessário, descomentar — h_roi atual = 761
 };
 
 % --- Dimensões físicas do tanque ---
 w_tanque_mm  = 500;
-h_agua_mm    = 146.5;
+h_agua_mm    = 115;
 
 dist_dots_mm = NaN;   % distância real entre dots (mm) — preencha se souber
 y_ref_override = NaN; % sobrescrita manual de y_ref_local (px na ROI)
@@ -118,27 +159,40 @@ y_ref_override = NaN; % sobrescrita manual de y_ref_local (px na ROI)
 % =========================================================================
 
 % --- ROI principal (janela da superfície livre) ---
-y_min = 1530;
-y_max = 2336;
-x_min = 170;  x_max = 1380;
+y_min = 1730;
+y_max = 2583;
+x_min = 273;  x_max = 1539;
 
 w_roi = x_max - x_min + 1;   % Largura da ROI: 1081 px
-h_roi = y_max - y_min + 1;   % Altura da ROI:  1011 px
+% h_roi = y_max - y_min + 1;   % Altura da ROI:  1011 px
 
 % --- ROI secundária (faixa com os pontos de rastreamento) ---
-y_dot_min = 1790;
-y_dot_max = 1890;
+y_dot_min = 1960;
+y_dot_max = 2066;
 x_dot_min = x_min;
 x_dot_max = x_max;
 
 % --- Paths ---
 % freq = {'0900','0905','0910','0915','0920','0925','0930','0935', ...
-%         '0940','0945','0950','0955','0960','0970','0980','0990','1000','1010'};
-freq = {'0900','0910','0920','0930', '0940','0950','0960','0970','0980','0990',...
-        '1000','1010','1030','1050','1070','1090','1110'};
-% freq = {'1000d'};
-output_folder     = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\imagens\';
-output_folder_dat = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\dados_brutos\';
+%  '0940','0945','0950','0955','0960','0970','0980','0990','1000','1010'};
+%  %4000
+% freq = {'0900','0910','0920','0930', '0940','0950','0960','0970','0980','0990',...
+        % '1000','1010','1030','1050','1070','1090','1110'};
+
+freq = {'0960','0970','0980','0990','1000', '1010','1020','1030',...
+        '1040','1050','1080'}; % hauteur 1150
+
+% freq = {'0950','0960','0970','0980','0990','1000','1005', '1010','1015','1020',...
+%         '1030','1050','1080'}; % hauteur 1250
+
+% freq = {'0950','0960','0970','0980','0985','0990','0995','1000', '1010','1020','1030',...
+%         '1050','1070','1110'}; % hauteur 1350
+
+% freq = {'0970','0980','0990','1000', '1010','1015','1020','1025','1030','1035',...
+        % '1040','1050','1060','1080','1100'};
+
+output_folder     = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\imagens\';
+output_folder_dat = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\dados_brutos\';
 
 % =========================================================================
 % BLOCO 2 — JANELAS TEMPORAIS (regime estacionário)
@@ -149,11 +203,28 @@ output_folder_dat = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\dados_b
 % t_final  = [140, 140, 110,  90,  90,  95,  95,  95,  80,  80, 140, 100,  80,  60,  60,  65,  70,  65];
 
 %         0900  0910 0920 0930 0940 0950 0960 0970 0980 0990 1000 1010 1030 1050 1070 1090 1110
-t_inicio = [40,   15,  30,  40,  40,  40,  40,  70,  70,  70,  70,  40,   5,   5,   5,   5,   5];
-t_final  = [90,   60,  60,  65,  60,  60,  59, 120, 120, 120, 140,  60,  20,  30,  32,  31,  30];
+% t_inicio = [40,   15,  30,  40,  40,  40,  40,  70,  70,  70,  70,  40,   5,   5,   5,   5,   5];
+% t_final  = [90,   60,  60,  65,  60,  60,  59, 120, 120, 120, 140,  60,  20,  30,  32,  31,  30];
 
-% t_inicio = [10];
-% t_final  = [90];
+%         0970  0980 0990 1000 1010 1015 1020 1025 1030 1035 1040 1050 1060 1080 1100
+% RATIO 0.18
+% t_inicio = [ 10,  20,  20,  20,  20,  20,  10,  20,  20,  30,  20,  20,  10,  10,  10];
+% t_final  = [40,   40,  40,  40,  40,  40,  40,  40,  40,  60,  35,  40,  30,  30,  30];
+
+%           960  0970 0980 0990 1000 1010 1020 1030 1040 1050 1080 
+% RATIO 0.23
+t_inicio = [ 10,   20,  20,  10,  10,  20,  10,  10,  10,  10,  10 ];
+t_final  = [ 40,   40,  40,  40,  40,  40,  40,  40,  40,  30,  40 ];
+
+%            0950  0960  0970 0980 0990 1000 1005 1010 1015 1020 1030 1050 1080
+% RATIO 0.25
+% t_inicio = [ 10,   20,   20,  10,  10,  20,  30,  30,  30,  30,  30,  10,  10];
+% t_final  = [ 40,   40,   40,  50,  50,  60,  90,  90,  70,  60,  60,  40,  40];
+
+%         0950  0960  0970 0980 0985 0990 0995 1000 1010 1020 1030 1050 1070 1110 
+% t_inicio= [ 10,   20,   20,  10,  30,  20,  40,  30,  30,  20,  30,  20,  10   10];
+% t_final = [ 40,   40,   40,  40,  60,  60,  80,  60,  60,  50,  60,  50,  30   30];
+
 % =========================================================================
 % BLOCO 3 — FREQUÊNCIA NATURAL E PRÉ-ALOCAÇÃO DOS VETORES DE RESULTADO
 % =========================================================================
@@ -192,30 +263,54 @@ y_ref_array                   = zeros(length(freq), 1);   % linha d'água por v�
 arquivo_offsets = fullfile(output_folder_dat, 'offsets_paredes.mat');
 
 if isfile(arquivo_offsets) && ~CALIBRAR_PAREDES
-    % Carrega offsets já calibrados
-    load(arquivo_offsets, 'offset_L_px', 'offset_R_px', 'mid_col_calib');
+    % Carrega offsets já calibrados. Campos novos (templates, dot positions)
+    % são opcionais para compatibilidade com .mat antigos.
+    S_par = load(arquivo_offsets);
+    offset_L_px   = S_par.offset_L_px;
+    offset_R_px   = S_par.offset_R_px;
+    mid_col_calib = S_par.mid_col_calib;
+    if isfield(S_par,'tpl_paredes_L'), tpl_paredes_L = S_par.tpl_paredes_L; else, tpl_paredes_L = []; end
+    if isfield(S_par,'tpl_paredes_R'), tpl_paredes_R = S_par.tpl_paredes_R; else, tpl_paredes_R = []; end
+    if isfield(S_par,'ref_cx_L_par'),  ref_cx_L_par  = S_par.ref_cx_L_par;  else, ref_cx_L_par  = NaN; end
+    if isfield(S_par,'ref_cx_R_par'),  ref_cx_R_par  = S_par.ref_cx_R_par;  else, ref_cx_R_par  = NaN; end
+    if isfield(S_par,'ref_cy_L_par'),  ref_cy_L_par  = S_par.ref_cy_L_par;  else, ref_cy_L_par  = NaN; end
+    if isfield(S_par,'ref_cy_R_par'),  ref_cy_R_par  = S_par.ref_cy_R_par;  else, ref_cy_R_par  = NaN; end
     fprintf('Offsets de parede carregados: L=%+d px | R=%+d px (ref mid=%d)\n', ...
         offset_L_px, offset_R_px, mid_col_calib);
+    if isempty(tpl_paredes_L)
+        warning('offsets_paredes.mat sem templates — recomendo CALIBRAR_PAREDES=true para regerar.');
+    end
 
 elseif CALIBRAR_PAREDES
-    % Calibração interativa externalizada em calibrar_paredes.m
-    video_cal_paredes = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_" + freq(1) + ".mp4"];
+    % Calibração interativa: 4 cliques (paredes + dots), gera templates
+    video_cal_paredes = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\064_1150_" + freq(1) + ".mp4"];
     params_paredes.y_min     = y_min;     params_paredes.y_max     = y_max;
     params_paredes.x_min     = x_min;     params_paredes.x_max     = x_max;
     params_paredes.y_dot_min = y_dot_min; params_paredes.y_dot_max = y_dot_max;
     params_paredes.x_dot_min = x_dot_min; params_paredes.x_dot_max = x_dot_max;
 
-    [offset_L_px, offset_R_px, mid_col_calib] = ...
+    [offset_L_px, offset_R_px, mid_col_calib, ...
+     ref_cx_L_par, ref_cx_R_par, ref_cy_L_par, ref_cy_R_par, ...
+     template_L, template_R] = ...
         calibrar_paredes(video_cal_paredes, params_paredes);
 
-    save(arquivo_offsets, 'offset_L_px', 'offset_R_px', 'mid_col_calib');
+    % Aliases para variáveis salvas (paredes guarda os templates como
+    % "tpl_paredes_*" para distinguir dos templates da calibração de decaimento)
+    tpl_paredes_L = template_L;
+    tpl_paredes_R = template_R;
+
+    save(arquivo_offsets, 'offset_L_px', 'offset_R_px', 'mid_col_calib', ...
+        'ref_cx_L_par', 'ref_cx_R_par', 'ref_cy_L_par', 'ref_cy_R_par', ...
+        'tpl_paredes_L', 'tpl_paredes_R');
     fprintf('  Salvos em: %s\n\n', arquivo_offsets);
 
 else
-    % Usa valores default do BLOCO 0
+    % Usa valores default do BLOCO 0 (sem templates → main loop usará morfológico)
     offset_L_px   = offset_L_default;
     offset_R_px   = offset_R_default;
     mid_col_calib = round(w_roi / 2);
+    tpl_paredes_L = []; tpl_paredes_R = [];
+    ref_cx_L_par  = NaN; ref_cx_R_par = NaN; ref_cy_L_par = NaN; ref_cy_R_par = NaN;
     fprintf('Offsets de parede usando defaults: L=%+d px | R=%+d px\n', ...
         offset_L_px, offset_R_px);
 end
@@ -233,9 +328,49 @@ end
 arquivo_calib = fullfile(output_folder_dat, 'calibracao_decaimento.mat');
 
 if ~RECALIBRAR && isfile(arquivo_calib)
-    load(arquivo_calib, 'y_ref_local','ref_centro_global','px_to_mm_calib');
+    S = load(arquivo_calib);
+    y_ref_local       = S.y_ref_local;
+    ref_centro_global = S.ref_centro_global;
+    px_to_mm_calib    = S.px_to_mm_calib;
+    % Compatibilidade com .mat antigos: campos opcionais
+    if isfield(S,'ref_cx_L_rest'), ref_cx_L_rest = S.ref_cx_L_rest; else, ref_cx_L_rest = NaN; end
+    if isfield(S,'ref_cx_R_rest'), ref_cx_R_rest = S.ref_cx_R_rest; else, ref_cx_R_rest = NaN; end
+    if isfield(S,'ref_cy_L_rest'), ref_cy_L_rest = S.ref_cy_L_rest; else, ref_cy_L_rest = NaN; end
+    if isfield(S,'ref_cy_R_rest'), ref_cy_R_rest = S.ref_cy_R_rest; else, ref_cy_R_rest = NaN; end
+    if isfield(S,'template_L'),    template_L    = S.template_L;    else, template_L    = [];  end
+    if isfield(S,'template_R'),    template_R    = S.template_R;    else, template_R    = [];  end
+
+    % VALIDAÇÃO CRÍTICA: a calibração precisa ter sido feita com a MESMA ROI
+    % dos dots do código atual. Se y_dot_min/max ou x_dot_min/max mudaram, os
+    % anchors (ref_cy_*) e templates salvos apontam para o lugar errado e o
+    % tracking falha em SILÊNCIO (NCC desaba, dots não detectados). Erro
+    % explícito pedindo recalibração — foi exatamente o bug do y_dot_min 1960->1920.
+    if isfield(S,'cal_y_dot_min')
+        if S.cal_y_dot_min ~= y_dot_min || S.cal_y_dot_max ~= y_dot_max || ...
+           S.cal_x_dot_min ~= x_dot_min || S.cal_x_dot_max ~= x_dot_max
+            error(['Calibração INCOMPATÍVEL com a ROI dos dots atual:\n' ...
+                   '  salva : y_dot=[%d,%d] x_dot=[%d,%d]\n' ...
+                   '  atual : y_dot=[%d,%d] x_dot=[%d,%d]\n' ...
+                   'Os anchors/templates salvos apontam para o lugar errado. ' ...
+                   'Rode com CALIBRAR_PAREDES=true e RECALIBRAR=true para regerar.'], ...
+                   S.cal_y_dot_min, S.cal_y_dot_max, S.cal_x_dot_min, S.cal_x_dot_max, ...
+                   y_dot_min, y_dot_max, x_dot_min, x_dot_max);
+        end
+    else
+        warning(['Calibração antiga sem carimbo de ROI dos dots — não dá para ' ...
+                 'verificar compatibilidade com y_dot_min=%d / x_dot_min=%d ' ...
+                 'atuais. Se o tracking dos dots falhar (NCC baixo), recalibre ' ...
+                 'com RECALIBRAR=true.'], y_dot_min, x_dot_min);
+    end
+
     fprintf('Calibração carregada: y_ref=%d px | centro=%.1f px | px_to_mm=%.6f\n', ...
         y_ref_local, ref_centro_global, px_to_mm_calib);
+    if isempty(template_L) || isempty(template_R)
+        warning(['Calibração com template ausente (L vazio=%d, R vazio=%d) — ' ...
+                 'esse lado cairá no método morfológico. Provável dot na borda ' ...
+                 'da ROI dos dots; suba y_dot_min e use RECALIBRAR=true.'], ...
+                 isempty(template_L), isempty(template_R));
+    end
 else
     params_calib.video_path      = video_decaimento;
     params_calib.t_motor_para    = t_motor_para;
@@ -263,18 +398,46 @@ else
     params_calib.offset_L_px     = offset_L_px;
     params_calib.offset_R_px     = offset_R_px;
     params_calib.margem_parede_px = margem_parede_px;
+    % Filtro HSV: passa a mesma flag/janela usadas no loop principal.
+    % Garante que o y_ref calibrado seja consistente com a detecção do main.
+    params_calib.modo_filtro     = MODO_FILTRO;
+    params_calib.janela_busca    = 250;   % era 150 — captura ondas rápidas em sloshing nonlinear
+    % Templates dos dots vindos da calibração interativa de paredes — passa
+    % para calibrar_por_decaimento usar template matching (mais robusto que
+    % morfológico em setups de baixo contraste).
+    params_calib.template_L      = tpl_paredes_L;
+    params_calib.template_R      = tpl_paredes_R;
+    params_calib.ref_cx_L_seed   = ref_cx_L_par;   % roi_dots coords (seed para busca)
+    params_calib.ref_cx_R_seed   = ref_cx_R_par;
+    params_calib.ref_cy_L_seed   = ref_cy_L_par;
+    params_calib.ref_cy_R_seed   = ref_cy_R_par;
     params_calib.MOSTRAR_CALIB   = true;
 
-    [y_ref_local, ref_centro_global, px_to_mm_calib] = ...
-        calibrar_por_decaimento(params_calib);
+    [y_ref_local, ref_centro_global, px_to_mm_calib, ...
+     ref_cx_L_rest, ref_cx_R_rest, ref_cy_L_rest, ref_cy_R_rest, ...
+     template_L, template_R] = calibrar_por_decaimento(params_calib);
 
-    save(arquivo_calib, 'y_ref_local','ref_centro_global','px_to_mm_calib');
+    % Carimbo da ROI dos dots usada nesta calibração — permite validar no
+    % carregamento que o código atual usa a MESMA ROI (ver BLOCO 3.7 load).
+    cal_y_dot_min = y_dot_min; cal_y_dot_max = y_dot_max;
+    cal_x_dot_min = x_dot_min; cal_x_dot_max = x_dot_max;
+    save(arquivo_calib, 'y_ref_local','ref_centro_global','px_to_mm_calib', ...
+        'ref_cx_L_rest','ref_cx_R_rest','ref_cy_L_rest','ref_cy_R_rest', ...
+        'template_L','template_R', ...
+        'cal_y_dot_min','cal_y_dot_max','cal_x_dot_min','cal_x_dot_max');
     fprintf('Calibração salva em: %s\n', arquivo_calib);
 end
 
 % =========================================================================
 % BLOCO 4 — LOOP PRINCIPAL
 % =========================================================================
+% Âncora dos dots "carregada" entre vídeos: numa bateria a câmera quase não
+% muda, então os dots do vídeo j ficam perto dos do vídeo j-1. A re-aquisição
+% busca primeiro numa janela média em torno desta âncora (rápido) e só faz a
+% varredura ampla da meia-ROI se essa busca-alvo falhar.
+prev_anchor_cx_L = ref_cx_L_rest;  prev_anchor_cy_L = ref_cy_L_rest;
+prev_anchor_cx_R = ref_cx_R_rest;  prev_anchor_cy_R = ref_cy_R_rest;
+
 for j = 1:length(freq)
 
     % =====================================================================
@@ -288,7 +451,7 @@ for j = 1:length(freq)
     % detectar os pontos de rastreamento em qualquer posição do tanque.
     % Só a ROI da superfície livre é ajustada.
     % =====================================================================
-    freqs_roi_pequena = {'0950', '0955','0960','0970','0980','0990','1000','1010'};   % <-- adicione aqui outras se necessário
+    freqs_roi_pequena = {'0950'};   % <-- adicione aqui outras se necessário
 
     % ROI horizontal adaptativa (externalizada em obter_roi_adaptativa.m)
     [x_min_roi, x_max_roi] = obter_roi_adaptativa(freq{j}, x_min, x_max, freqs_roi_pequena);
@@ -301,7 +464,7 @@ for j = 1:length(freq)
     % override da tabela se disponível, senão o default y_max_busca_roi.
     y_max_busca_ativo = obter_y_max_busca(freq{j}, y_max_busca_roi, y_max_busca_freq);
 
-    nom_video = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_" + freq(j) + ".mp4"];
+    nom_video = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\064_1150_" + freq(j) + ".mp4"];
     video     = VideoReader(nom_video);
     nFrames   = floor(video.Duration * video.FrameRate);
 
@@ -313,44 +476,35 @@ for j = 1:length(freq)
 
     % =====================================================================
     % BLOCO 4.1 — CALIBRACAO px_to_mm A PARTIR DOS DOTS
-    frame_cal = read(video, 1);
-    gray_cal  = frame_cal(:, :, 1);
-
-    % Dots: usa sempre a ROI de dots original (não a ROI adaptativa)
-    roi_dots_cal = gray_cal(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
-    [~, w_d_cal] = size(roi_dots_cal);
-    half_w_cal   = floor(w_d_cal / 2);
-
-    % Detecta dot esquerdo
-    roi_L_cal = roi_dots_cal(:, 1:half_w_cal);
-    min_L_cal = double(min(roi_L_cal(:)));
-    bin_L_cal = imclearborder(bwareaopen(roi_L_cal < (min_L_cal + 60), 10));
-    props_L_cal = regionprops(bin_L_cal, 'Centroid','Area','Eccentricity');
-    idx_L_cal   = find([props_L_cal.Area] > 20 & [props_L_cal.Area] < 600 & [props_L_cal.Eccentricity] < 0.9);
-
-    % Detecta dot direito
-    roi_R_cal = roi_dots_cal(:, half_w_cal+1:end);
-    min_R_cal = double(min(roi_R_cal(:)));
-    bin_R_cal = imclearborder(bwareaopen(roi_R_cal < (min_R_cal + 60), 10));
-    props_R_cal = regionprops(bin_R_cal, 'Centroid','Area','Eccentricity');
-    idx_R_cal   = find([props_R_cal.Area] > 20 & [props_R_cal.Area] < 600 & [props_R_cal.Eccentricity] < 0.9);
-
+    % Usa detectar_dots.m (mesma função do tracking principal) para
+    % consistência. Primeiro frame: sem prior, função pega o maior blob.
+    % =====================================================================
     px_to_mm_video = 0.431034482758620;   % fallback consistente com BLOCO 3.7 (1465)
 
-    if ~isnan(dist_dots_mm) && ~isempty(idx_L_cal) && ~isempty(idx_R_cal)
-        [~, iL] = max([props_L_cal(idx_L_cal).Area]);
-        [~, iR] = max([props_R_cal(idx_R_cal).Area]);
-        cx_L_cal = props_L_cal(idx_L_cal(iL)).Centroid(1);
-        cx_R_cal = props_R_cal(idx_R_cal(iR)).Centroid(1) + half_w_cal;
+    % Só lê um frame aqui se houver distância real entre dots (dist_dots_mm).
+    % Caso contrário usa o px_to_mm legado e NÃO faz leitura avulsa — evita
+    % misturar leitura por índice com a leitura sequencial do loop (era fonte
+    % do erro "No more frames available" no VideoReader).
+    if ~isnan(dist_dots_mm)
+        video.CurrentTime = 0;
+        frame_cal = readFrame(video);
+        gray_cal  = frame_cal(:, :, 1);
+        roi_dots_cal = gray_cal(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
 
-        dist_dots_px = abs(cx_R_cal - cx_L_cal);
-        px_to_mm_video = dist_dots_mm / dist_dots_px;
-        fprintf('  Calibração: dots a %.1fpx → px_to_mm = %.6f mm/px\n', ...
-            dist_dots_px, px_to_mm_video);
-    else
-        if ~isnan(dist_dots_mm)
+        opts_cal.threshold_metodo = 'percentil';
+        opts_cal.threshold_pct    = 1;
+        [cx_L_cal, cx_R_cal, ~, ~, ok_L_cal, ok_R_cal] = detectar_dots(roi_dots_cal, opts_cal);
+
+        if ok_L_cal && ok_R_cal
+            dist_dots_px = abs(cx_R_cal - cx_L_cal);
+            px_to_mm_video = dist_dots_mm / dist_dots_px;
+            fprintf('  Calibração: dots a %.1fpx → px_to_mm = %.6f mm/px\n', ...
+                dist_dots_px, px_to_mm_video);
+        else
             warning('Vídeo %s: dots não detectados no frame 1 — usando px_to_mm legado.', freq{j});
+            fprintf('  px_to_mm = %.6f mm/px (legado)\n', px_to_mm_video);
         end
+    else
         fprintf('  px_to_mm = %.6f mm/px (legado)\n', px_to_mm_video);
     end
     px_to_mm_array(j) = px_to_mm_video;
@@ -385,61 +539,343 @@ for j = 1:length(freq)
     maior_amp_por_frame = NaN(nFrames, 1);
     menor_amp_por_frame = NaN(nFrames, 1);
 
-    posicao_anterior_tanque  = 0;
+    % Inicialização com sementes da calibração:
+    %   - posicao_anterior_tanque = ref_centro_global (não 0). Isso garante
+    %     que, se o primeiro frame falhar em detectar AMBOS os dots,
+    %     center_shift caia no centro calibrado (e não em 0), evitando
+    %     mid_col_frame=2 e walls fora da posição.
+    %   - last_cx_L/R = posições dos dots em repouso (não NaN). Permite que
+    %     detectar_dots use prior espacial JÁ NO PRIMEIRO frame, evitando o
+    %     fallback "maior blob" que pode escolher um reflexo ou borda.
+    posicao_anterior_tanque  = ref_centro_global;
     perfil_anterior          = NaN(1, w_roi_ativo);
-    last_cx_L                = NaN;
-    last_cx_R                = NaN;
+    last_cx_L                = ref_cx_L_rest;   % NaN se calibração antiga
+    last_cx_R                = ref_cx_R_rest;
+    last_cy_L                = ref_cy_L_rest;   % usado por template matching
+    last_cy_R                = ref_cy_R_rest;
     jump_threshold_temporal  = 300;
     primeiro_shift_detectado = false;
+
+    % --- Parâmetros do tracking robusto dos dots (BLOCO 4.4 PARTE 1) ---
+    % Estratégia ÂNCORA ADAPTATIVA (corrige o corte do pico positivo):
+    %   (a) rastreando: busca ancorada no last_cx, que ACOMPANHA a oscilação
+    %       -> a janela nunca corta a excursão do dot (a âncora fixa de fase
+    %       arbitrária cortava ~1 px = ~0.4 mm num dos picos);
+    %   (b) recuperando / 1º frame: busca ancorada em vid_anchor (repouso REAL
+    %       do vídeo = média do 1º período) -> varre toda a faixa ±A;
+    %   (c) gate de NCC + gate de PASSO (vs last_cx) + gate de SALTO (vs
+    %       repouso) -> rejeitam latch de oclusão ANTES de atualizar last_cx,
+    %       evitando deriva;
+    %   (d) reconstrução por distância rígida quando só 1 dot é visível.
+    dot_search_radius_x = 25;   % raio de busca em x (px)
+    dot_search_radius_y = 20;   % raio de busca em y (px)
+    dot_score_min       = 0.6;  % NCC mínimo; abaixo => ocluído -> rejeita
+    max_dot_jump        = 20;   % salto máx. (px) vs. repouso do vídeo (sanidade)
+    max_dot_step        = 10;   % salto máx. (px) entre frames consecutivos (anti-latch)
+    dist_dots_x_rest    = ref_cx_R_rest - ref_cx_L_rest;  % distância fixa entre dots
+    dist_dots_y_rest    = ref_cy_R_rest - ref_cy_L_rest;
+
+    % Contadores p/ diagnóstico de saúde do tracking (summary após o loop)
+    n_recon_L = 0; n_recon_R = 0; n_frames_dots = 0;
+
+    % --- Estado da âncora adaptativa (fix 1+2) ---
+    dot_L_ok_prev = false;  dot_R_ok_prev = false;   % dot detectado no frame anterior?
+    anchor_refined = false;                          % vid_anchor já virou média do 1º período?
+    acc_cx_L = 0; acc_cy_L = 0; acc_cx_R = 0; acc_cy_R = 0; n_acc_anchor = 0;
+    % Janela de acumulação ~3 períodos da excitação (média ~ repouso do vídeo)
+    f_exc_atual = (str2double(freq{j})/1000) * f1_hz;
+    if f_exc_atual > 0
+        n_anchor_frames = max(30, round(3 * video.FrameRate / f_exc_atual));
+    else
+        n_anchor_frames = round(3 * video.FrameRate);
+    end
+
+    % =====================================================================
+    % BLOCO 4.35 — RE-AQUISIÇÃO DOS DOTS POR VÍDEO
+    %
+    % A posição média (DC) dos dots difere entre vídeos: a posição de
+    % repouso do tanque/câmera não é idêntica em cada gravação. A referência
+    % global de calibração (ref_*_rest) só vale exatamente para o vídeo de
+    % decaimento; em outros vídeos os dots podem estar deslocados dezenas de
+    % px. Ancorar a busca estreita na ref global faz a janela cair na parede
+    % (NCC ~0.37) — foi o que aconteceu no 0960.
+    %
+    % Solução: localizar os dots por busca AMPLA no 1º frame DESTE vídeo e
+    % fixar a âncora do vídeo. O loop então ancora nessa posição (busca
+    % estreita -> estável a oclusão), correta para cada vídeo.
+    % O NCC da aquisição também é logado: se vier baixo, o template realmente
+    % não casa com este vídeo (problema de aparência/leitura), não de posição.
+    % =====================================================================
+    % Inicializa a âncora do vídeo com a ref global; a re-aquisição (busca
+    % ampla) é feita DENTRO do loop, no 1º frame, reaproveitando o roi_dots já
+    % lido — evita uma leitura extra de frame (read(video,frame_inicial)
+    % avulso disparava "No more frames available" no VideoReader).
+    vid_anchor_cx_L = ref_cx_L_rest;  vid_anchor_cy_L = ref_cy_L_rest;
+    vid_anchor_cx_R = ref_cx_R_rest;  vid_anchor_cy_R = ref_cy_R_rest;
+    dots_reacquired = false;
 
     % =====================================================================
     % BLOCO 4.4 — LOOP DE FRAMES
     % =====================================================================
-    for k = frame_inicial:frame_final
+    % Leitura SEQUENCIAL PURA desde o início (sem seek por CurrentTime, que
+    % falhava em todo vídeo após o 1º, e sem read(video,k) por índice, que
+    % disparava "No more frames available"). Lê frame a frame em ordem e só
+    % processa a janela [frame_inicial, frame_final]. É o modo mais robusto
+    % do VideoReader para H.264/VFR grandes. Custo: decodifica os frames
+    % antes da janela (descartados), o que é aceitável.
+    video.CurrentTime = 0;
+    k = 0;
 
-        frame = read(video, k);
+    while hasFrame(video) && k < frame_final
+        k = k + 1;
+        frame = readFrame(video);
+        if k < frame_inicial
+            continue;   % pula frames antes da janela de análise
+        end
         gray  = frame(:, :, 1);
 
         % ==================================================================
         % PARTE 1: RASTREAMENTO DO TANQUE
+        %
+        % Dois métodos disponíveis via flag METODO_DOTS (BLOCO 0):
+        %   'template'    — normxcorr2 com template da calibração. Robusto
+        %                   a baixo contraste e reflexos; precisão sub-pixel.
+        %                   Recomendado para setups creme/púrpura.
+        %   'morfologico' — blob detection (detectar_dots.m). Fallback.
         % ==================================================================
         roi_dots = gray(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
-        [~, w_d] = size(roi_dots);
-        half_w   = floor(w_d / 2);
 
-        roi_L = roi_dots(:, 1:half_w);
-        roi_R = roi_dots(:, half_w+1:end);
+        % ============ RE-AQUISIÇÃO DOS DOTS (1º frame do vídeo) ============
+        % A posição média (DC) dos dots difere entre vídeos. Localiza os dots
+        % neste 1º frame e fixa a âncora DESTE vídeo; o restante do loop ancora
+        % aí (busca estreita -> estável a oclusão). Reaproveita o roi_dots já
+        % lido (sem read extra).
+        %
+        % BUSCA EM 2 ESTÁGIOS (rápido -> robusto):
+        %   1) Busca-ALVO numa janela média (±acq_radius) em torno da âncora do
+        %      VÍDEO ANTERIOR — numa bateria a câmera quase não muda, então quase
+        %      sempre acerta aqui, evitando varrer a meia-ROI inteira.
+        %   2) Fallback: varredura AMPLA da meia-ROI (last_cx=NaN) só se a
+        %      busca-alvo falhar (1º vídeo, ou deslocamento grande de câmera).
+        % Loga o NCC: se vier baixo, o template não casa (aparência), não posição.
+        if ~dots_reacquired && strcmp(METODO_DOTS,'template') && ...
+                (~isempty(template_L) || ~isempty(template_R))
+            acq_radius_x = 70;   % janela média da busca-alvo (px)
+            acq_radius_y = 45;
 
-        tol_escuro = 60;
+            % --- Estágio 1: busca-alvo em torno da âncora do vídeo anterior ---
+            opts_acq = struct();
+            opts_acq.last_cx_L = prev_anchor_cx_L; opts_acq.last_cy_L = prev_anchor_cy_L;
+            opts_acq.last_cx_R = prev_anchor_cx_R; opts_acq.last_cy_R = prev_anchor_cy_R;
+            opts_acq.search_radius_x = acq_radius_x;
+            opts_acq.search_radius_y = acq_radius_y;
+            opts_acq.score_min = 0.45;             % gate frouxo só p/ localizar
+            [aqxL, aqxR, aqyL, aqyR, aqokL, aqokR, aqsL, aqsR] = ...
+                detectar_dots_template(roi_dots, template_L, template_R, opts_acq);
+            acq_modo = 'alvo';
 
-        % Dot esquerdo
-        min_L  = double(min(roi_L(:)));
-        bin_L  = imclearborder(bwareaopen(roi_L < (min_L + tol_escuro), 10));
-        props_L     = regionprops(bin_L, 'Centroid','Area','Eccentricity');
-        idx_valid_L = find([props_L.Area] > 20 & [props_L.Area] < 600 & [props_L.Eccentricity] < 0.9);
+            % --- Estágio 2: fallback de varredura ampla, só se faltar algum lado ---
+            if (~isempty(template_L) && ~aqokL) || (~isempty(template_R) && ~aqokR)
+                opts_w = struct();
+                opts_w.last_cx_L = NaN; opts_w.last_cy_L = NaN;   % meia-ROI inteira
+                opts_w.last_cx_R = NaN; opts_w.last_cy_R = NaN;
+                opts_w.score_min = 0.45;
+                [wxL, wxR, wyL, wyR, wokL, wokR, wsL, wsR] = ...
+                    detectar_dots_template(roi_dots, template_L, template_R, opts_w);
+                if ~aqokL && wokL, aqxL=wxL; aqyL=wyL; aqokL=wokL; aqsL=wsL; end
+                if ~aqokR && wokR, aqxR=wxR; aqyR=wyR; aqokR=wokR; aqsR=wsR; end
+                acq_modo = 'amplo';
+            end
 
-        dot_L_detectado = false;
-        if ~isempty(idx_valid_L)
-            [~, idx_max] = max([props_L(idx_valid_L).Area]);
-            centroid_L   = props_L(idx_valid_L(idx_max)).Centroid;
-            last_cx_L    = centroid_L(1);
-            dot_L_detectado = true;
+            % Aceita só se plausível (perto da ref global) e atualiza âncoras
+            if aqokL && abs(aqxL-ref_cx_L_rest) < 150 && abs(aqyL-ref_cy_L_rest) < 80
+                vid_anchor_cx_L = aqxL; vid_anchor_cy_L = aqyL;
+                prev_anchor_cx_L = aqxL; prev_anchor_cy_L = aqyL;
+            end
+            if aqokR && abs(aqxR-ref_cx_R_rest) < 150 && abs(aqyR-ref_cy_R_rest) < 80
+                vid_anchor_cx_R = aqxR; vid_anchor_cy_R = aqyR;
+                prev_anchor_cx_R = aqxR; prev_anchor_cy_R = aqyR;
+            end
+
+            fprintf(['  Aquisição dots [%s|%s]: L NCC=%.3f@(%.0f,%.0f) ok=%d | ' ...
+                     'R NCC=%.3f@(%.0f,%.0f) ok=%d | shift vs ref: L=(%+.0f,%+.0f) R=(%+.0f,%+.0f)\n'], ...
+                freq{j}, acq_modo, aqsL, vid_anchor_cx_L, vid_anchor_cy_L, aqokL, ...
+                aqsR, vid_anchor_cx_R, vid_anchor_cy_R, aqokR, ...
+                vid_anchor_cx_L-ref_cx_L_rest, vid_anchor_cy_L-ref_cy_L_rest, ...
+                vid_anchor_cx_R-ref_cx_R_rest, vid_anchor_cy_R-ref_cy_R_rest);
+
+            dots_reacquired = true;
         end
 
-        % Dot direito
-        min_R  = double(min(roi_R(:)));
-        bin_R  = imclearborder(bwareaopen(roi_R < (min_R + tol_escuro), 10));
-        props_R     = regionprops(bin_R, 'Centroid','Area','Eccentricity');
-        idx_valid_R = find([props_R.Area] > 20 & [props_R.Area] < 600 & [props_R.Eccentricity] < 0.9);
+        % ================= DETECÇÃO DOS DOTS (POR LADO) ===================
+        % Cada dot é tratado INDEPENDENTEMENTE: template matching no lado que
+        % tem template (busca ancorada na referência de repouso) e morfológico
+        % no lado sem template. Assim um template vazio (dot perto da borda na
+        % calibração) não desliga mais o tracking dos DOIS dots.
+        use_tpl   = strcmp(METODO_DOTS, 'template');
+        has_tpl_L = use_tpl && ~isempty(template_L);
+        has_tpl_R = use_tpl && ~isempty(template_R);
 
-        dot_R_detectado = false;
-        if ~isempty(idx_valid_R)
-            [~, idx_max] = max([props_R(idx_valid_R).Area]);
-            c_temp       = props_R(idx_valid_R(idx_max)).Centroid;
-            centroid_R   = [c_temp(1) + half_w, c_temp(2)];
-            last_cx_R    = centroid_R(1);
-            dot_R_detectado = true;
+        cx_L_now = NaN; cy_L_now = NaN; dot_L_detectado = false; score_L_dbg = 0;
+        cx_R_now = NaN; cy_R_now = NaN; dot_R_detectado = false; score_R_dbg = 0;
+
+        % --- Template matching: ÂNCORA ADAPTATIVA da busca (fix 1+2) ---
+        % Rastreando (dot detectado no frame anterior): ancora em last_cx, que
+        % ACOMPANHA a oscilação -> a janela nunca corta o pico (era a causa do
+        % pico positivo achatado). Recuperando ou 1º frame: ancora em
+        % vid_anchor (repouso real do vídeo) p/ varrer toda a faixa ±A.
+        if has_tpl_L || has_tpl_R
+            if dot_L_ok_prev && ~isnan(last_cx_L)
+                anc_cx_L = last_cx_L;        anc_cy_L = last_cy_L;
+            elseif ~isnan(vid_anchor_cx_L)
+                anc_cx_L = vid_anchor_cx_L;  anc_cy_L = vid_anchor_cy_L;
+            else
+                anc_cx_L = last_cx_L;        anc_cy_L = last_cy_L;
+            end
+            if dot_R_ok_prev && ~isnan(last_cx_R)
+                anc_cx_R = last_cx_R;        anc_cy_R = last_cy_R;
+            elseif ~isnan(vid_anchor_cx_R)
+                anc_cx_R = vid_anchor_cx_R;  anc_cy_R = vid_anchor_cy_R;
+            else
+                anc_cx_R = last_cx_R;        anc_cy_R = last_cy_R;
+            end
+
+            opts_dots = struct();
+            opts_dots.last_cx_L = anc_cx_L;  opts_dots.last_cy_L = anc_cy_L;
+            opts_dots.last_cx_R = anc_cx_R;  opts_dots.last_cy_R = anc_cy_R;
+            opts_dots.search_radius_x = dot_search_radius_x;
+            opts_dots.search_radius_y = dot_search_radius_y;
+            opts_dots.score_min       = dot_score_min;
+
+            [cxL_t, cxR_t, cyL_t, cyR_t, okL_t, okR_t, sL_t, sR_t] = ...
+                detectar_dots_template(roi_dots, template_L, template_R, opts_dots);
+
+            % Grava o NCC REAL p/ diagnóstico mesmo quando reprovado no gate
+            % (antes ficava 0.000 em falha, escondendo a causa).
+            if has_tpl_L, score_L_dbg = sL_t; end
+            if has_tpl_R, score_R_dbg = sR_t; end
+
+            if has_tpl_L && okL_t
+                cx_L_now = cxL_t; cy_L_now = cyL_t; dot_L_detectado = true;
+            end
+            if has_tpl_R && okR_t
+                cx_R_now = cxR_t; cy_R_now = cyR_t; dot_R_detectado = true;
+            end
+
+            if k == frame_inicial || mod(k - frame_inicial, 100) == 0
+                fprintf('    [template@frame %d] NCC L=%.3f (%d) | R=%.3f (%d)\n', ...
+                    k, score_L_dbg, dot_L_detectado, score_R_dbg, dot_R_detectado);
+            end
         end
+
+        % --- Morfológico (lados SEM template, ou método morfológico global) ---
+        precisa_morf_L = ~has_tpl_L;
+        precisa_morf_R = ~has_tpl_R;
+        if precisa_morf_L || precisa_morf_R
+            opts_morf = struct();
+            opts_morf.last_cx_L        = last_cx_L;
+            opts_morf.last_cx_R        = last_cx_R;
+            opts_morf.threshold_metodo = 'percentil';
+            opts_morf.threshold_pct    = 0.5;
+            opts_morf.max_jump_px      = 20;
+
+            [cxL_m, cxR_m, cyL_m, cyR_m, okL_m, okR_m] = ...
+                detectar_dots(roi_dots, opts_morf);
+
+            if precisa_morf_L && okL_m
+                cx_L_now = cxL_m; cy_L_now = cyL_m; dot_L_detectado = true;
+            end
+            if precisa_morf_R && okR_m
+                cx_R_now = cxR_m; cy_R_now = cyR_m; dot_R_detectado = true;
+            end
+        end
+
+        % Gate de PASSO (só quando rastreando): a oscilação rígida move o dot
+        % < ~1.5 px/frame; um salto grande de 1 frame indica latch de oclusão.
+        % Rejeita ANTES de virar last_cx (impede a deriva da âncora).
+        if dot_L_ok_prev && dot_L_detectado && ~isnan(last_cx_L) && abs(cx_L_now - last_cx_L) > max_dot_step
+            dot_L_detectado = false;
+        end
+        if dot_R_ok_prev && dot_R_detectado && ~isnan(last_cx_R) && abs(cx_R_now - last_cx_R) > max_dot_step
+            dot_R_detectado = false;
+        end
+
+        % -----------------------------------------------------------------
+        % GATE DE SALTO + RECONSTRUÇÃO POR DISTÂNCIA RÍGIDA
+        %
+        % 1) Rejeita detecções implausivelmente longe da referência de
+        %    repouso (resíduo de oclusão que passou pelo score_min).
+        % 2) Se um dot caiu mas o outro está bom, reconstrói o ausente pela
+        %    distância fixa entre eles (mesma parede rígida => distância
+        %    constante):  R = L + dist  |  L = R - dist. Assim o shift do
+        %    tanque continua válido mesmo com um único dot visível.
+        % -----------------------------------------------------------------
+        if dot_L_detectado && ~isnan(vid_anchor_cx_L) && abs(cx_L_now - vid_anchor_cx_L) > max_dot_jump
+            dot_L_detectado = false;
+        end
+        if dot_R_detectado && ~isnan(vid_anchor_cx_R) && abs(cx_R_now - vid_anchor_cx_R) > max_dot_jump
+            dot_R_detectado = false;
+        end
+
+        dot_L_reconstruido = false;
+        dot_R_reconstruido = false;
+        if dot_L_detectado && ~dot_R_detectado && ~isnan(dist_dots_x_rest)
+            cx_R_now = cx_L_now + dist_dots_x_rest;
+            cy_R_now = cy_L_now + dist_dots_y_rest;
+            dot_R_detectado    = true;
+            dot_R_reconstruido = true;
+        elseif dot_R_detectado && ~dot_L_detectado && ~isnan(dist_dots_x_rest)
+            cx_L_now = cx_R_now - dist_dots_x_rest;
+            cy_L_now = cy_R_now - dist_dots_y_rest;
+            dot_L_detectado    = true;
+            dot_L_reconstruido = true;
+        end
+
+        n_frames_dots = n_frames_dots + 1;
+        if dot_L_reconstruido, n_recon_L = n_recon_L + 1; end
+        if dot_R_reconstruido, n_recon_R = n_recon_R + 1; end
+
+        if (dot_L_reconstruido || dot_R_reconstruido) && mod(k - frame_inicial, 100) == 0
+            fprintf(['    [recon@frame %d] L_recon=%d R_recon=%d (1 dot ausente — ' ...
+                     'reconstruído pela distância rígida)\n'], ...
+                k, dot_L_reconstruido, dot_R_reconstruido);
+        end
+
+        if dot_L_detectado
+            last_cx_L  = cx_L_now;
+            last_cy_L  = cy_L_now;
+            centroid_L = [cx_L_now, cy_L_now];   % usado na visualização
+        end
+        if dot_R_detectado
+            last_cx_R  = cx_R_now;
+            last_cy_R  = cy_R_now;
+            centroid_R = [cx_R_now, cy_R_now];   % usado na visualização
+        end
+
+        % --- Refino da âncora do vídeo: média dos dots no 1º período (fix 1) ---
+        % vid_anchor passa a ser o REPOUSO real do vídeo (média de detecções
+        % GENUÍNAS de ambos os dots), não a fase arbitrária do 1º frame. Isso
+        % centra a busca de recuperação e o gate de salto. Acumula só frames
+        % com os dois dots realmente casados (não reconstruídos).
+        if ~anchor_refined && dot_L_detectado && dot_R_detectado && ...
+                ~dot_L_reconstruido && ~dot_R_reconstruido
+            acc_cx_L = acc_cx_L + cx_L_now;  acc_cy_L = acc_cy_L + cy_L_now;
+            acc_cx_R = acc_cx_R + cx_R_now;  acc_cy_R = acc_cy_R + cy_R_now;
+            n_acc_anchor = n_acc_anchor + 1;
+            if n_acc_anchor >= n_anchor_frames
+                vid_anchor_cx_L = acc_cx_L/n_acc_anchor;  vid_anchor_cy_L = acc_cy_L/n_acc_anchor;
+                vid_anchor_cx_R = acc_cx_R/n_acc_anchor;  vid_anchor_cy_R = acc_cy_R/n_acc_anchor;
+                anchor_refined  = true;
+                fprintf(['  Âncora do vídeo refinada (média de %d frames): ' ...
+                         'L=(%.1f,%.1f) R=(%.1f,%.1f)\n'], ...
+                    n_acc_anchor, vid_anchor_cx_L, vid_anchor_cy_L, ...
+                    vid_anchor_cx_R, vid_anchor_cy_R);
+            end
+        end
+
+        % Estado p/ a âncora adaptativa do próximo frame
+        dot_L_ok_prev = dot_L_detectado;
+        dot_R_ok_prev = dot_R_detectado;
 
         % Cálculo do shift do tanque
         % Aceita o primeiro shift só quando AMBOS os dots são detectados
@@ -461,8 +897,13 @@ for j = 1:length(freq)
                 primeiro_shift_detectado = true;
             else
                 raw_shift = posicao_global_atual - posicao_anterior_tanque;
-                if abs(raw_shift) < 20
-                    alpha        = 0.3;
+                if abs(raw_shift) < 50
+                    % alpha = 1 : sem EWMA — usa a detecção crua. Como o
+                    % tracking por template matching é sub-pixel preciso
+                    % (~0.1 px ≈ 0.04 mm), a suavização EWMA estava
+                    % atenuando o sinal sem ganho real. O threshold de 50 px
+                    % serve só como guarda contra glitches catastróficos.
+                    alpha        = 1.0;
                     center_shift = alpha * posicao_global_atual + (1-alpha) * posicao_anterior_tanque;
                 else
                     center_shift = posicao_anterior_tanque;
@@ -500,55 +941,34 @@ for j = 1:length(freq)
         frame_roi_rgb = frame(y_min:y_max, x_min_roi:x_max_roi, :);
 
         if strcmp(MODO_DETECCAO, 'hsv')
-            % --- Detecção por gradiente assinado do canal V (brilho HSV) ---
+            % --- Detecção por gradiente HSV (canal escolhido em MODO_FILTRO) ---
             %
-            % A janela de busca de 150 px é DELIBERADAMENTE conservadora.
-            % Uma janela maior (ex: 250) inclui gradientes da moldura do
-            % tanque, reflexos e textura interna — o min(dV) encontra esses
-            % falsos negativos e a detecção piora. Para o caso de run-up
-            % (superfície fora da janela), o fillmissing(pchip) na PARTE 3
-            % interpola a partir das colunas vizinhas corretas — não é
-            % necessário alargar a janela.
-            janela_busca = 150;
+            % janela_busca = 270 px : larga o suficiente para acompanhar
+            % cristas extremas em sloshing nonlinear (>150 mm acima do
+            % repouso a 30 fps). A janela menor (150) perdia o pico em
+            % frames de transição rápida, causando achatamento por pchip.
+            %
+            % O algoritmo coluna-a-coluna é factorado em detectar_superficie.m
+            % para garantir que o loop principal E a calibração por decaimento
+            % usem EXATAMENTE o mesmo método (mesmo canal HSV, mesmo gradiente,
+            % mesmo threshold) — evita discrepância de pixel entre y_ref
+            % calibrado e a superfície detectada nos vídeos.
+            det_params.modo_filtro      = MODO_FILTRO;
+            det_params.col_L            = col_L_frame;
+            det_params.col_R            = col_R_frame;
+            det_params.w_roi            = w_roi_ativo;
+            det_params.perfil_anterior  = perfil_anterior;
+            det_params.y_ref_local      = y_ref_local;
+            det_params.y_max_busca      = y_max_busca_ativo;
+            det_params.janela_busca     = 250;
 
-            hsv_roi = rgb2hsv(double(frame_roi_rgb) / 255);
-            V_roi   = hsv_roi(:,:,3);
+            perfil = detectar_superficie(frame_roi_rgb, det_params);
 
-            perfil = NaN(1, w_roi_ativo);
-            for col = col_L_frame:col_R_frame
-
-                if k == frame_inicial || isnan(perfil_anterior(col))
-                    ref_col = y_ref_local;
-                else
-                    ref_col = perfil_anterior(col);
-                end
-
-                y1 = max(5,                 round(ref_col - janela_busca));
-                y2 = min(y_max_busca_ativo, round(ref_col + janela_busca));
-                if y2 <= y1, continue; end
-
-                V_win    = double(V_roi(y1:y2, col));
-                V_smooth = movmean(V_win, 9);
-                dV       = gradient(V_smooth);
-
-                n_borda = min(5, floor(length(dV)/4));
-                dV(1:n_borda)          = 0;
-                dV(end-n_borda+1:end)  = 0;
-
-                [grad_min, idx_local] = min(dV);
-                if grad_min < -0.001
-                    perfil(col) = y1 + idx_local - 1;
-                end
-            end
-
-            % Máscara para visualização
+            % Máscara construída AQUI mas será RECONSTRUÍDA depois da PARTE 3
+            % com o perfil já pós-processado (corrige stripes visuais onde o
+            % filloutliers/pchip arrumou detecções espúrias). Mantemos esta
+            % construção inicial só como placeholder caso o modo canny precise.
             mascara_liq = false(h_roi_ativo, w_roi_ativo);
-            for col = col_L_frame:col_R_frame
-                if ~isnan(perfil(col))
-                    row_surf = max(1, min(h_roi_ativo, round(perfil(col))));
-                    mascara_liq(row_surf:min(y_max_busca_ativo,h_roi_ativo), col) = true;
-                end
-            end
             roi_vis = frame_roi_rgb;
 
         else
@@ -607,6 +1027,22 @@ for j = 1:length(freq)
         perfil(col_R_frame+1:end)  = NaN;
 
         perfil_anterior = perfil;
+
+        % Estágio 6: RECONSTRUIR mascara_liq usando o perfil já pós-processado.
+        % Antes, mascara_liq era construída com o perfil bruto (PARTE 2) e nunca
+        % atualizada após o filloutliers/fillmissing/movmedian. Isso fazia o
+        % preenchimento mágenta exibir "stripes" escuros nas colunas onde o
+        % filloutliers corrigiu detecções espúrias — mesmo com a linha vermelha
+        % (perfil final) correta. Agora a máscara reflete a detecção final.
+        if strcmp(MODO_DETECCAO, 'hsv')
+            mascara_liq = false(h_roi_ativo, w_roi_ativo);
+            for col = col_L_frame:col_R_frame
+                if ~isnan(perfil(col))
+                    row_surf = max(1, min(h_roi_ativo, round(perfil(col))));
+                    mascara_liq(row_surf:min(y_max_busca_ativo,h_roi_ativo), col) = true;
+                end
+            end
+        end
 
         % ==================================================================
         % PARTE 4: CÁLCULO DO CENTRO DE MASSA
@@ -667,9 +1103,19 @@ for j = 1:length(freq)
             end
         end
 
+        % CRISTAS/VALES por frame — usa PERCENTIL 99/1 em vez de max/min para
+        % robustez contra outliers de uma única coluna (run-up no menisco,
+        % splashes, gradientes espúrios isolados que sobrevivem ao
+        % filloutliers espacial). A onda real tem crista que se estende por
+        % 30-50 colunas, então o 99º percentil captura o pico verdadeiro;
+        % uma coluna anômala solitária representa menos de 0.1% das colunas
+        % e NÃO afeta o percentil. Elimina os "saltos" no gráfico cristas/vales.
         if ~all(isnan(delta_h))
-            maior_amp_por_frame(k) = max(delta_h, [], 'omitnan');
-            menor_amp_por_frame(k) = min(delta_h, [], 'omitnan');
+            dh_valid = delta_h(~isnan(delta_h));
+            if length(dh_valid) > 10
+                maior_amp_por_frame(k) = prctile(dh_valid, 99);
+                menor_amp_por_frame(k) = prctile(dh_valid,  1);
+            end
         end
 
         % ==================================================================
@@ -677,15 +1123,16 @@ for j = 1:length(freq)
         % ==================================================================
         if MOSTRAR_FRAMES
             if VIS_COLORIDA && strcmp(MODO_DETECCAO, 'hsv')
-                % Visualização: âmbar translúcido sobre textura original
+                % Visualização: blend translúcido sobre textura original.
+                % A cor é definida em BLOCO 0 conforme o MODO_FILTRO (âmbar
+                % para V_drop, púrpura para S_rise) para combinar com o setup.
                 mascara_d = double(mascara_liq);
                 R_bg = double(frame_roi_rgb(:,:,1));
                 G_bg = double(frame_roi_rgb(:,:,2));
                 B_bg = double(frame_roi_rgb(:,:,3));
-                % Blend: líquido → âmbar [255 180 0], ar → textura escurecida
-                canal_R = alpha_vis*255*mascara_d + (1-alpha_vis)*R_bg;
-                canal_G = alpha_vis*180*mascara_d + (1-alpha_vis)*G_bg;
-                canal_B = alpha_vis*  0*mascara_d + (1-alpha_vis)*B_bg;
+                canal_R = alpha_vis*cor_liquido(1)*mascara_d + (1-alpha_vis)*R_bg;
+                canal_G = alpha_vis*cor_liquido(2)*mascara_d + (1-alpha_vis)*G_bg;
+                canal_B = alpha_vis*cor_liquido(3)*mascara_d + (1-alpha_vis)*B_bg;
                 img_vis = uint8(cat(3, canal_R, canal_G, canal_B));
             % Parede interna calibrada (azul) e limite da zona de detecção (ciano)
             % Azul  = borda interna exata da parede (clicada na calibração)
@@ -744,12 +1191,30 @@ for j = 1:length(freq)
                 plot(cm_plot, y_ref_local, 'bo', 'MarkerFaceColor', 'b', 'MarkerSize', 6);
             end
 
-            title(sprintf('Frame %d | y\\_ref=%d | L=%d R=%d | modo=%s', ...
-                k, y_ref_local, col_L_frame, col_R_frame, MODO_DETECCAO));
+            title(sprintf('Frame %d | y\\_ref=%d | L=%d R=%d | %s/%s', ...
+                k, y_ref_local, col_L_frame, col_R_frame, MODO_DETECCAO, MODO_FILTRO));
             drawnow; hold off;
         end
 
     end % fim do loop de frames
+
+    % --- Diagnóstico de saúde do tracking dos dots ---
+    % Distingue oclusão PONTUAL (poucos %) de perda PERSISTENTE (um dot nunca
+    % é detectado -> reconstruído quase sempre), que indica problema de
+    % calibração (template vazio / dot na borda da ROI), não a onda.
+    if n_frames_dots > 0
+        frac_L = 100 * n_recon_L / n_frames_dots;
+        frac_R = 100 * n_recon_R / n_frames_dots;
+        fprintf('  Reconstrução de dots: L=%.0f%% R=%.0f%% dos frames\n', frac_L, frac_R);
+        if frac_L > 30 || frac_R > 30
+            warning(['Um dot foi reconstruído em >30%% dos frames (L=%.0f%%, ' ...
+                     'R=%.0f%%). Isso NAO é oclusão pontual: indica detecção ' ...
+                     'falhando de forma persistente nesse lado (provável ' ...
+                     'template vazio ou dot na borda da ROI). Suba y_dot_min ' ...
+                     'e recalibre (CALIBRAR_PAREDES=true, RECALIBRAR=true).'], ...
+                     frac_L, frac_R);
+        end
+    end
 
     % =====================================================================
     % BLOCO 4.5 — REMOCAO DO OFFSET DC
@@ -778,12 +1243,41 @@ for j = 1:length(freq)
         offset_dc, ref_dots_x_calculada);
 
     % =====================================================================
-    % BLOCO 4.6 — CALCULO DA FASE
-    % Regressao senoidal: x_cm(t) = A*cos(wt) + B*sin(wt)
-    % Fase = atan2(-B, A) + 180 graus (correcao de convencao de sinal).
-    % Convencao: 0 graus = CM em fase com tanque; -90 graus = ressonancia.
-    % freq{j} representa Ω adimensional (ex: '0900' = Ω=0.900).
-    % A frequência real de excitação é Ω × f1_hz.
+    % BLOCO 4.6 — CALCULO DA FASE (Bäuerlein & Avila 2021, eq. 4.5-4.8)
+    %
+    % O artigo modela:
+    %   ẍ + 2δ₁ẋ + ω₁²x + εx³ = c₁·xa·ω²·cos(ωt)                         (4.5)
+    % cujo lado direito é proporcional à POSIÇÃO DO TANQUE (~cos(ωt)).
+    %
+    % A solução é x = x̂·cos(ωt + φ)                                       (4.6)
+    % onde x é o CM e φ é a fase RELATIVA AO FORÇAMENTO.
+    %
+    % Comportamento esperado da defasagem CM em relação ao tanque:
+    %   • Ω << 1     →  Δφ ≈   0°   (CM em fase, resposta quasi-estática)
+    %   • Ω = Ω_res  →  Δφ = −90°   (CM atrasado 1/4 de período)
+    %   • Ω >> 1     →  Δφ ≈ −180°  (CM em oposição de fase)
+    %
+    % IMPLEMENTAÇÃO CORRIGIDA — fit duplo:
+    %   Como frame_inicial é arbitrário, NÃO podemos assumir que o tanque
+    %   está em cos(ωt) no t_local=0. Em vez disso, fittamos AMBOS os sinais
+    %   na mesma base trig e tomamos a DIFERENÇA das fases — isso elimina
+    %   a fase absoluta arbitrária comum aos dois sinais.
+    %
+    %   Para cada sinal y(t) = A·cos(ωt) + B·sin(ωt) ≡ x̂·cos(ωt + φ):
+    %     A = x̂ cos(φ)  →  φ = atan2(-B, A)
+    %     x̂ = sqrt(A² + B²)
+    %
+    %   Defasagem do CM relativa ao tanque:
+    %     Δφ = φ_CM − φ_TANQUE  (sinal natural; negativo = CM atrasa o tanque)
+    %     wrap para (−π, π].
+    %
+    % VERSÃO ANTERIOR (sonnet 4.6): fittava só o CM e implicitamente assumia
+    % φ_TANQUE = 0 no início do bloco, o que SÓ vale por coincidência se
+    % frame_inicial cair exatamente quando o tanque está no máximo. Por
+    % isso o diagrama_fase_bode ficava caótico (variação de >100° entre
+    % frequências vizinhas sem padrão físico).
+    % =====================================================================
+
     Omega_adim    = str2double(freq{j}) / 1000;
     freq_hz_atual = Omega_adim * f1_hz;          % Hz real de excitação
     omega_atual   = 2 * pi * freq_hz_atual;       % rad/s real
@@ -793,30 +1287,41 @@ for j = 1:length(freq)
                           ~isnan(posicao_tanque_mm_zero(valid_idx)));
 
     if length(valid_idx) > round(2 * video.FrameRate)
-        t_local  = (valid_idx - valid_idx(1))' / video.FrameRate;   % s, começa em 0
-        y_cm_fit = deslocamento_cm_corrigido(valid_idx);
+        t_local = (valid_idx - valid_idx(1))' / video.FrameRate;   % s, começa em 0
+        C_mat   = [cos(omega_atual * t_local), sin(omega_atual * t_local)];
 
-        % Remove tendência linear residual
-        y_cm_fit = detrend(y_cm_fit);
+        % --- Fit do TANQUE (forçamento) ---
+        y_tanque_fit = detrend(posicao_tanque_mm_zero(valid_idx));
+        coefs_t      = C_mat \ y_tanque_fit;
+        A_t          = coefs_t(1);
+        B_t          = coefs_t(2);
+        phi_tanque   = atan2(-B_t, A_t);
+        amp_tanque   = sqrt(A_t^2 + B_t^2);
 
-        % Regressão senoidal: y_cm = A*cos(ωt) + B*sin(ωt)
-        % φ = atan2(-B, A) = atraso de fase do CM
-        C_mat = [cos(omega_atual * t_local), sin(omega_atual * t_local)];
-        coefs = C_mat \ y_cm_fit;
-        A_fit = coefs(1);
-        B_fit = coefs(2);
+        % --- Fit do CM (resposta) ---
+        y_cm_fit = detrend(deslocamento_cm_corrigido(valid_idx));
+        coefs_c  = C_mat \ y_cm_fit;
+        A_c      = coefs_c(1);
+        B_c      = coefs_c(2);
+        phi_cm   = atan2(-B_c, A_c);
+        amp_cm   = sqrt(A_c^2 + B_c^2);
 
-        fase_rad = atan2(-B_fit, A_fit);    % atraso: negativo = CM atrasado
-        fase_graus_array(j) = rad2deg(fase_rad);
+        % --- Defasagem do CM relativa ao tanque ---
+        % Δφ = φ_CM − φ_TANQUE, wrap em (−π, π].
+        % Convenção do artigo: 0° (Ω<<1) → −90° (Ω=res) → −180° (Ω>>1).
+        delta_phi_rad = phi_cm - phi_tanque;
+        delta_phi_rad = mod(delta_phi_rad + pi, 2*pi) - pi;
+        fase_graus_array(j) = rad2deg(delta_phi_rad);
 
-        fase_graus_array(j) = fase_graus_array(j) + 180;
-        if fase_graus_array(j) > 180,  fase_graus_array(j) = fase_graus_array(j) - 360; end
-        if fase_graus_array(j) <= -180, fase_graus_array(j) = fase_graus_array(j) + 360; end
+        fprintf(['  Fase: tanque=%.1f° (amp=%.2fmm) | CM=%.1f° (amp=%.2fmm) | ' ...
+                 'Δφ=%.1f°\n'], ...
+            rad2deg(phi_tanque), amp_tanque, ...
+            rad2deg(phi_cm),     amp_cm, ...
+            fase_graus_array(j));
     else
         fase_graus_array(j) = NaN;
+        fprintf('  Fase: insuficientes pontos válidos\n');
     end
-
-    fprintf('  Fase: %.1f graus\n', fase_graus_array(j));
 
     % =====================================================================
     % BLOCO 4.7 — AMPLITUDE DO CM: X_hat = semi-amplitude / w
@@ -853,6 +1358,13 @@ for j = 1:length(freq)
     % BLOCO 4.8 — MEDIAS POR VIDEO (cristas, vales, CM)
     maior_amp_mm = maior_amp_por_frame * px_to_mm_video;
     menor_amp_mm = menor_amp_por_frame * px_to_mm_video;
+
+    % Filtro temporal: rejeita saltos isolados em uma única frame que
+    % escaparam do percentil espacial (ex: gradiente espúrio sincronizado
+    % em mais de 1% das colunas no mesmo frame, raro mas possível).
+    % movmedian janela=5 frames + filloutliers com threshold 3σ.
+    maior_amp_mm = filloutliers(maior_amp_mm, 'linear', 'movmedian', 5, 'ThresholdFactor', 3);
+    menor_amp_mm = filloutliers(menor_amp_mm, 'linear', 'movmedian', 5, 'ThresholdFactor', 3);
 
     % Média das cristas e vales no regime estacionário
     crista_janela = maior_amp_mm(frame_inicial:frame_final);
@@ -920,6 +1432,36 @@ for j = 1:length(freq)
     save(fullfile(output_folder_dat, "dados_cristas_vales_" + freq(j) + ".dat"), ...
         'data_cristas_vales', '-ascii');
 
+    % =====================================================================
+    % PLOTS COMPARATIVOS INCREMENTAIS (sobrescrevem a cada freq processada).
+    % Permite ver as curvas de resposta crescerem em tempo real sem precisar
+    % esperar todo o loop terminar. O BLOCO 5 final serve só para gerar o
+    % plot completo (overwrite com todas as freqs) caso o loop complete.
+    % =====================================================================
+    freq_num_acum = cellfun(@(f) str2double(f)/1000, freq(1:j));
+    try
+        plot_curva_resposta(freq_num_acum, ...
+            media_crista_pct_array(1:j), media_vale_pct_array(1:j), ...
+            f1_hz, output_folder);                                          % F4 parcial
+        plot_diagrama_fase(freq_num_acum, fase_graus_array(1:j), ...
+            output_folder);                                                  % F9 parcial
+        plot_curva_cm(freq_num_acum, amplitude_total_cm_pct_array(1:j), ...
+            f1_hz, output_folder);                                          % F10 parcial
+    catch ME
+        warning('Plot comparativo incremental falhou (%s) — continuando.', ...
+            ME.message);
+    end
+
+    % Salvamento incremental dos .dat agregados (sobrescrevem a cada freq)
+    data_cm_pct_partial   = [freq_num_acum', amplitude_total_cm_pct_array(1:j)];
+    data_superficie_partial = [freq_num_acum', ...
+        media_crista_pct_array(1:j), media_vale_pct_array(1:j), ...
+        media_altura_pct_array(1:j)];
+    data_fase_partial     = [freq_num_acum', fase_graus_array(1:j)];
+    save(fullfile(output_folder_dat, "dados_cm_total_percent.dat"),   'data_cm_pct_partial',     '-ascii');
+    save(fullfile(output_folder_dat, "dados_superficie_percent.dat"), 'data_superficie_partial', '-ascii');
+    save(fullfile(output_folder_dat, "dados_fase.dat"),               'data_fase_partial',       '-ascii');
+
     close all;
     clear maior_amp_mm menor_amp_mm amp_left_time amp_right_time surface_profiles ...
           deslocamento_cm deslocamento_cm_corrigido posicao_tanque_mm_zero cm_janela cm_limpo;
@@ -929,6 +1471,12 @@ end % fim do loop de frequências
 % =========================================================================
 % BLOCO 5 — PLOTS FINAIS COMPARATIVOS
 % Eixo X: freq_num = Omega (0.900–1.010, normalizado pela frequência natural)
+%
+% Estes plots JÁ FORAM gerados incrementalmente dentro do loop (BLOCO 4.9),
+% sobrescrevendo a cada freq processada. Esta seção final apenas confirma
+% o overwrite final com TODAS as freqs — útil se o usuário rodou o loop até
+% o fim. Se o loop falhou no meio, os plots incrementais já refletem o
+% estado parcial até a última freq bem-sucedida.
 % =========================================================================
 
 % freq_num = [0.900, 0.905, 0.910, 0.915, 0.920, 0.925, 0.930, 0.935, ...

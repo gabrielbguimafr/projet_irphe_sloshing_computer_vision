@@ -20,15 +20,15 @@
 clear; close all;
 
 % --- Arquivo de vídeo (altere o caminho) ---
-caminho_video = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_0900.mp4';
+caminho_video = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\0900\064_0900_1055d.mp4';
 
-% Número do frame a usar como referência (frame estático, tanque em repouso)
-n_frame_ref = 5;
 
 % =========================================================================
 % PASSO 1 — ROI PRINCIPAL (superfície livre)
 % =========================================================================
 video = VideoReader(caminho_video);
+% Número do frame a usar como referência (frame estático, tanque em repouso)
+n_frame_ref = video.NumFrames;
 frame = read(video, n_frame_ref);
 
 fig1 = figure('Name', 'PASSO 1 — Desenhe a ROI PRINCIPAL', ...
@@ -46,8 +46,9 @@ title({'PASSO 1: ROI PRINCIPAL (detecção da superfície livre)'; ...
 % y_min = pos(2);
 % x_max = x_min + pos(3) - 1;
 % y_max = y_min + pos(4) - 1;
-y_min = 1550;  y_max = 2336;
-x_min = 170;  x_max = 1380;
+y_min = 1823;
+y_max = 2583;
+x_min = 273;  x_max = 1539;
 
 w_roi = x_max - x_min + 1;
 h_roi_px = y_max - y_min + 1;

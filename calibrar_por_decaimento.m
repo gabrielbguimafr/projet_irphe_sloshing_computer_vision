@@ -1,4 +1,5 @@
-function [y_ref_local, ref_centro_global, px_to_mm] = calibrar_por_decaimento(params)
+function [y_ref_local, ref_centro_global, px_to_mm, ref_cx_L_rest, ref_cx_R_rest, ...
+          ref_cy_L_rest, ref_cy_R_rest, template_L, template_R] = calibrar_por_decaimento(params)
 % CALIBRAR_POR_DECAIMENTO  Calibra y_ref_local e o centro de repouso do tanque
 %   a partir de um vídeo de decaimento (motor ligado → parado → onda decai).
 %
@@ -30,14 +31,33 @@ function [y_ref_local, ref_centro_global, px_to_mm] = calibrar_por_decaimento(pa
 %   params.margem_parede_px — margem (px) interna à parede para evitar menisco
 %                             (default: 8). Só é usado se os offsets forem
 %                             fornecidos.
+%   params.modo_filtro      — 'V_drop' (default, setup âmbar) ou 'S_rise'
+%                             (setup branco com água púrpura). Determina o
+%                             canal HSV (V ou S) e o sentido do gradiente
+%                             (min/max) usados na detecção. DEVE casar com
+%                             o MODO_FILTRO do loop principal.
+%   params.janela_busca     — semi-largura da janela vertical da detecção
+%                             principal (default: 150). DEVE casar com a do
+%                             loop principal para o y_ref bater em pixel.
 %   params.MOSTRAR_CALIB    — true = mostra o frame calibrado (default: true)
 %
 % RETORNA:
-%   y_ref_local     — linha da superfície livre em repouso (px na ROI)
+%   y_ref_local       — linha da superfície livre em repouso (px na ROI)
 %   ref_centro_global — posição global (px na imagem completa) do centro
 %                       do tanque em repouso; usado para zerar o DC do
 %                       deslocamento do tanque no loop principal
-%   px_to_mm        — fator de escala calibrado (mm/px)
+%   px_to_mm          — fator de escala calibrado (mm/px)
+%   ref_cx_L_rest     — posição x do dot ESQUERDO em repouso (coord roi_dots).
+%                       Usado como seed inicial para last_cx_L no loop
+%                       principal, evitando que o primeiro frame caia em
+%                       fallback "maior blob" e selecione um reflexo.
+%   ref_cx_R_rest     — idem dot direito.
+%   ref_cy_L_rest     — posição y do dot esquerdo em repouso (coord roi_dots).
+%   ref_cy_R_rest     — idem dot direito.
+%   template_L        — patch 2D (uint8) do dot esquerdo em repouso, usado
+%                       para tracking por normxcorr2 no loop principal.
+%                       Tamanho fixo TPL_SIZE×TPL_SIZE (default 25).
+%   template_R        — idem dot direito.
 %
 % INTEGRAÇÃO NO CÓDIGO PRINCIPAL (substitui o BLOCO 4.2 comentado):
 %   params.video_path   = 'caminho\do\video_decaimento.mp4';
@@ -54,6 +74,20 @@ n_frames_calib   = obter_campo(params, 'n_frames_calib',    10);
 MOSTRAR_CALIB    = obter_campo(params, 'MOSTRAR_CALIB',     true);
 px_to_mm_fallback= obter_campo(params, 'px_to_mm_fallback', 0.431034482758620);
 dist_dots_mm     = obter_campo(params, 'dist_dots_mm',      NaN);
+modo_filtro      = obter_campo(params, 'modo_filtro',       'V_drop');
+janela_busca     = obter_campo(params, 'janela_busca',      150);
+
+% Templates dos dots (opcionais) — vindos da calibração interativa de paredes.
+% Se fornecidos, usa template matching para encontrar dots no vídeo de
+% decaimento (muito mais robusto que morfológico em setups de baixo contraste).
+% Se vazios, faz fallback para detectar_dots morfológico.
+tpl_L_in     = obter_campo(params, 'template_L',     []);
+tpl_R_in     = obter_campo(params, 'template_R',     []);
+seed_cx_L_in = obter_campo(params, 'ref_cx_L_seed',  NaN);
+seed_cx_R_in = obter_campo(params, 'ref_cx_R_seed',  NaN);
+seed_cy_L_in = obter_campo(params, 'ref_cy_L_seed',  NaN);
+seed_cy_R_in = obter_campo(params, 'ref_cy_R_seed',  NaN);
+usar_template_calib = ~isempty(tpl_L_in) && ~isempty(tpl_R_in);
 
 y_min     = params.y_min;      y_max     = params.y_max;
 x_min     = params.x_min;      x_max     = params.x_max;
@@ -91,15 +125,19 @@ fprintf('  Usando frames %d a %d (t ≈ %.1f s em diante)\n', ...
 
 % =========================================================================
 % PASSO 1: Calibração de px_to_mm via dots
+% Usa detectar_dots.m com threshold percentil (mais robusto ao contraste).
 % =========================================================================
 fr_ref = read(vid, frame_repouso_ini);
 gray_r = fr_ref(:,:,1);
 
 roi_dots_r = gray_r(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
-[cx_L_r, cx_R_r, ~] = detectar_dots(roi_dots_r);
+
+opts_dots_cal.threshold_metodo = 'percentil';
+opts_dots_cal.threshold_pct    = 1;
+[cx_L_r, cx_R_r, ~, ~, ok_L_r, ok_R_r] = detectar_dots(roi_dots_r, opts_dots_cal);
 
 px_to_mm = px_to_mm_fallback;
-if ~isnan(dist_dots_mm) && ~isnan(cx_L_r) && ~isnan(cx_R_r)
+if ~isnan(dist_dots_mm) && ok_L_r && ok_R_r
     dist_px = abs(cx_R_r - cx_L_r);
     px_to_mm = dist_dots_mm / dist_px;
     fprintf('  px_to_mm calibrado: %.6f mm/px (dots a %.1f px)\n', px_to_mm, dist_px);
@@ -109,24 +147,133 @@ end
 
 % =========================================================================
 % PASSO 2: Centro do tanque em repouso → ref_centro_global
+% Propaga prior espacial entre frames sucessivos do decaimento — mesma
+% lógica do tracking principal, para máxima estabilidade.
+% Também acumula as posições individuais (cx_L, cx_R) por frame para que a
+% calibração retorne a posição mediana dos dots em repouso, usada como
+% SEED inicial de last_cx_L/R no loop principal do COD_IRPHE_V12.
 % =========================================================================
-centros = NaN(n_frames_calib, 1);
+centros   = NaN(n_frames_calib, 1);
+cxL_hist  = NaN(n_frames_calib, 1);
+cxR_hist  = NaN(n_frames_calib, 1);
+cyL_hist  = NaN(n_frames_calib, 1);
+cyR_hist  = NaN(n_frames_calib, 1);
+
+if usar_template_calib
+    fprintf('  Usando template matching para detectar dots (templates da calibração de paredes)\n');
+    last_cxL = seed_cx_L_in;  last_cyL = seed_cy_L_in;
+    last_cxR = seed_cx_R_in;  last_cyR = seed_cy_R_in;
+else
+    fprintf('  Usando detectar_dots morfológico (sem templates pré-calibrados)\n');
+    last_cxL = NaN;  last_cyL = NaN;
+    last_cxR = NaN;  last_cyR = NaN;
+end
+
 for ki = 1:n_frames_calib
     fr_i    = read(vid, frame_repouso_ini + ki - 1);
     gray_i  = fr_i(:,:,1);
     roi_d_i = gray_i(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
-    [cxL, cxR, ~] = detectar_dots(roi_d_i);
-    if ~isnan(cxL) && ~isnan(cxR)
+
+    if usar_template_calib
+        opts_tpl.last_cx_L = last_cxL;  opts_tpl.last_cy_L = last_cyL;
+        opts_tpl.last_cx_R = last_cxR;  opts_tpl.last_cy_R = last_cyR;
+        opts_tpl.search_radius_x = 30;  opts_tpl.search_radius_y = 15;
+        opts_tpl.score_min       = 0.3;
+        [cxL, cxR, cyL, cyR, okL, okR, ~, ~] = ...
+            detectar_dots_template(roi_d_i, tpl_L_in, tpl_R_in, opts_tpl);
+    else
+        opts_dots_cal.last_cx_L = last_cxL;
+        opts_dots_cal.last_cx_R = last_cxR;
+        [cxL, cxR, cyL, cyR, okL, okR] = detectar_dots(roi_d_i, opts_dots_cal);
+    end
+
+    if okL, last_cxL = cxL; last_cyL = cyL; cxL_hist(ki) = cxL; cyL_hist(ki) = cyL; end
+    if okR, last_cxR = cxR; last_cyR = cyR; cxR_hist(ki) = cxR; cyR_hist(ki) = cyR; end
+
+    if okL && okR
         centros(ki) = (cxL + cxR) / 2 + x_dot_min - 1;   % pixel global
     end
 end
 
+% =========================================================================
+% Pós-loop: calcula posições medianas dos dots e o centro do tanque.
+% Aplica fallback para os seeds da calibração de paredes quando a detecção
+% no decaimento falha (ex.: setup de baixo contraste onde o morfológico
+% não consegue, mas o usuário já clicou nos dots).
+% =========================================================================
+
+% Medianas das posições dos dots ao longo do decaimento
+ref_cx_L_rest = median(cxL_hist, 'omitnan');
+ref_cx_R_rest = median(cxR_hist, 'omitnan');
+ref_cy_L_rest = median(cyL_hist, 'omitnan');
+ref_cy_R_rest = median(cyR_hist, 'omitnan');
+
+% Fallback para seeds quando a mediana é NaN (todas detecções falharam)
+if isnan(ref_cx_L_rest) && ~isnan(seed_cx_L_in)
+    ref_cx_L_rest = seed_cx_L_in;
+    ref_cy_L_rest = seed_cy_L_in;
+    fprintf('  Dot L em repouso: usando seed da calibração de paredes\n');
+end
+if isnan(ref_cx_R_rest) && ~isnan(seed_cx_R_in)
+    ref_cx_R_rest = seed_cx_R_in;
+    ref_cy_R_rest = seed_cy_R_in;
+    fprintf('  Dot R em repouso: usando seed da calibração de paredes\n');
+end
+
+if ~isnan(ref_cx_L_rest) && ~isnan(ref_cx_R_rest)
+    fprintf('  Dots em repouso (roi_dots coords): L=(%.1f, %.1f) | R=(%.1f, %.1f)\n', ...
+        ref_cx_L_rest, ref_cy_L_rest, ref_cx_R_rest, ref_cy_R_rest);
+end
+
+% Centro do tanque (em coords globais): mediana das detecções OK; senão,
+% calcula via posições individuais dos dots; senão, fallback do meio da ROI.
 ref_centro_global = median(centros, 'omitnan');
 if isnan(ref_centro_global)
-    ref_centro_global = (x_dot_min + x_dot_max) / 2;
-    warning('calibrar_por_decaimento: dots não detectados — usando centro da ROI.');
+    if ~isnan(ref_cx_L_rest) && ~isnan(ref_cx_R_rest)
+        ref_centro_global = (ref_cx_L_rest + ref_cx_R_rest)/2 + x_dot_min - 1;
+        fprintf('  ref_centro_global via seeds dos dots: %.1f px (global)\n', ref_centro_global);
+    else
+        ref_centro_global = (x_dot_min + x_dot_max) / 2;
+        warning('calibrar_por_decaimento: dots não detectados e sem seeds — usando centro da ROI.');
+    end
 end
 fprintf('  Centro do tanque em repouso: %.1f px (global)\n', ref_centro_global);
+
+% =========================================================================
+% TEMPLATES para tracking por normxcorr2 no loop principal.
+%
+% Preferência:
+%   1) Reusa templates da calibração interativa de paredes (mais consistente
+%      com os vídeos de experimento que serão usados no loop principal —
+%      mesma iluminação, mesmo nível de motion blur).
+%   2) Senão, extrai templates do frame_repouso_ini do vídeo de decaimento
+%      ao redor das posições medianas detectadas em PASSO 2.
+% =========================================================================
+TPL_HALF = 12;
+template_L = [];
+template_R = [];
+
+if ~isempty(tpl_L_in) && ~isempty(tpl_R_in)
+    template_L = tpl_L_in;
+    template_R = tpl_R_in;
+    fprintf('  Templates: reusados da calibração interativa de paredes (%dx%d px)\n', ...
+        size(template_L,1), size(template_L,2));
+else
+    fr_tpl    = read(vid, frame_repouso_ini);
+    gray_tpl  = fr_tpl(:,:,1);
+    roi_d_tpl = gray_tpl(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
+
+    template_L = extrair_template_dot(roi_d_tpl, ref_cx_L_rest, ref_cy_L_rest, TPL_HALF, 'L');
+    template_R = extrair_template_dot(roi_d_tpl, ref_cx_R_rest, ref_cy_R_rest, TPL_HALF, 'R');
+    if ~isempty(template_L) && ~isempty(template_R)
+        fprintf('  Templates extraídos do decaimento: L=%dx%d R=%dx%d px\n', ...
+            size(template_L,1), size(template_L,2), size(template_R,1), size(template_R,2));
+    else
+        warning(['Templates dos dots incompletos (L vazio=%d, R vazio=%d) — ' ...
+                 'NCC desabilitado nesse lado. Suba y_dot_min e recalibre.'], ...
+                 isempty(template_L), isempty(template_R));
+    end
+end
 
 % Range de colunas para a detecção (entre paredes, com margem de menisco).
 % Idêntico ao cálculo do loop principal em V10_9_integ.m (BLOCO 4.4 PARTE 2).
@@ -172,67 +319,55 @@ end
 %     a poucos outliers nas extremidades da ROI)
 % =========================================================================
 
-janela_busca = 75;   % deve casar com o do loop principal (BLOCO 4.4 PARTE 2)
+fprintf('  Modo do filtro: %s | janela_busca = %d\n', modo_filtro, janela_busca);
 
-% --- Bootstrap: varredura ampla no 1º frame para estimar ref_col inicial ---
+% --- Bootstrap: varredura AMPLA no 1º frame ---
+% Para o bootstrap, chamamos detectar_superficie() com:
+%   - ref_col (y_ref_local do params) = midpoint do range de busca
+%   - janela_busca = metade do range de busca
+% Resultado: a janela [y1, y2] cobre exatamente [y_min_busca, y_max_busca],
+% varrendo TODA a zona de busca para encontrar a superfície sem prior.
 fr_first      = read(vid, frame_repouso_ini);
 roi_rgb_first = fr_first(y_min:y_max, x_min:x_max, :);
-hsv_first     = rgb2hsv(double(roi_rgb_first) / 255);
-V_first       = hsv_first(:,:,3);
-V_zona_first  = V_first(y_min_busca:y_max_busca, :);
 
-p_first = NaN(1, w_roi_calib);
-for col = col_L_calib:col_R_calib
-    V_col    = double(V_zona_first(:, col));
-    V_smooth = movmean(V_col, 9);
-    dV       = gradient(V_smooth);
-    dV(1:5)         = 0;
-    dV(end-4:end)   = 0;
-    [gmin, idx_loc] = min(dV);
-    if gmin < -0.001
-        p_first(col) = y_min_busca + idx_loc - 1;
-    end
-end
+ref_meio       = round((y_min_busca + y_max_busca) / 2);
+janela_amplo   = ceil((y_max_busca - y_min_busca) / 2);
+
+det_bootstrap.modo_filtro     = modo_filtro;
+det_bootstrap.col_L           = col_L_calib;
+det_bootstrap.col_R           = col_R_calib;
+det_bootstrap.w_roi           = w_roi_calib;
+det_bootstrap.perfil_anterior = NaN(1, w_roi_calib);
+det_bootstrap.y_ref_local     = ref_meio;
+det_bootstrap.y_max_busca     = y_max_busca;
+det_bootstrap.janela_busca    = janela_amplo;
+
+p_first = detectar_superficie(roi_rgb_first, det_bootstrap);
 p_first = fillmissing(filloutliers(p_first,'linear','movmedian',30),'pchip');
 y_ref_bootstrap = round(median(p_first, 'omitnan'));
 fprintf('  y_ref bootstrap (varredura ampla): %d px\n', y_ref_bootstrap);
 
 % --- Detecção principal: idêntica ao loop principal ---
+% A partir daqui usamos a janela ESTREITA (janela_busca do params), com
+% ref_col vindo de perfil_anterior(col) — exatamente o mesmo método do
+% BLOCO 4.4 PARTE 2 do COD_IRPHE_V12.m.
 perfis_calib    = NaN(n_frames_calib, w_roi_calib);
 perfil_anterior = NaN(1, w_roi_calib);
 
 for ki = 1:n_frames_calib
     fr_i      = read(vid, frame_repouso_ini + ki - 1);
     roi_rgb_i = fr_i(y_min:y_max, x_min:x_max, :);
-    hsv_i     = rgb2hsv(double(roi_rgb_i) / 255);
-    V_i       = hsv_i(:,:,3);
 
-    p_i = NaN(1, w_roi_calib);
-    for col = col_L_calib:col_R_calib
-        % ref_col: bootstrap no 1º frame; perfil_anterior depois (idem main)
-        if ki == 1 || isnan(perfil_anterior(col))
-            ref_col = y_ref_bootstrap;
-        else
-            ref_col = perfil_anterior(col);
-        end
+    det_main.modo_filtro     = modo_filtro;
+    det_main.col_L           = col_L_calib;
+    det_main.col_R           = col_R_calib;
+    det_main.w_roi           = w_roi_calib;
+    det_main.perfil_anterior = perfil_anterior;
+    det_main.y_ref_local     = y_ref_bootstrap;
+    det_main.y_max_busca     = y_max_busca;
+    det_main.janela_busca    = janela_busca;
 
-        y1 = max(5,           round(ref_col - janela_busca));
-        y2 = min(y_max_busca, round(ref_col + janela_busca));
-        if y2 <= y1, continue; end
-
-        V_win    = double(V_i(y1:y2, col));
-        V_smooth = movmean(V_win, 9);
-        dV       = gradient(V_smooth);
-
-        n_borda = min(5, floor(length(dV)/4));
-        dV(1:n_borda)          = 0;
-        dV(end-n_borda+1:end)  = 0;
-
-        [grad_min, idx_local] = min(dV);
-        if grad_min < -0.001
-            p_i(col) = y1 + idx_local - 1;
-        end
-    end
+    p_i = detectar_superficie(roi_rgb_i, det_main);
 
     % Pós-processamento IDÊNTICO aos estágios 1-3 do loop principal
     p_i = filloutliers(p_i, 'linear', 'movmedian', 25);
@@ -303,39 +438,6 @@ end
 % =========================================================================
 % Subfunções auxiliares (privadas ao arquivo)
 % =========================================================================
-
-function [cx_L, cx_R, cy_mid] = detectar_dots(roi_dots)
-% Detecta os dois dots escuros na ROI e retorna os centróides X.
-    [~, w_d] = size(roi_dots);
-    hw = floor(w_d / 2);
-
-    roi_L = roi_dots(:, 1:hw);
-    roi_R = roi_dots(:, hw+1:end);
-
-    cx_L   = NaN; cx_R = NaN; cy_mid = NaN;
-    tol    = 60;
-
-    % Dot esquerdo
-    mn_L  = double(min(roi_L(:)));
-    bin_L = imclearborder(bwareaopen(roi_L < (mn_L + tol), 10));
-    pr_L  = regionprops(bin_L,'Centroid','Area','Eccentricity');
-    vl_L  = find([pr_L.Area]>20 & [pr_L.Area]<600 & [pr_L.Eccentricity]<0.9);
-    if ~isempty(vl_L)
-        [~,iL] = max([pr_L(vl_L).Area]);
-        cx_L   = pr_L(vl_L(iL)).Centroid(1);
-        cy_mid = pr_L(vl_L(iL)).Centroid(2);
-    end
-
-    % Dot direito
-    mn_R  = double(min(roi_R(:)));
-    bin_R = imclearborder(bwareaopen(roi_R < (mn_R + tol), 10));
-    pr_R  = regionprops(bin_R,'Centroid','Area','Eccentricity');
-    vl_R  = find([pr_R.Area]>20 & [pr_R.Area]<600 & [pr_R.Eccentricity]<0.9);
-    if ~isempty(vl_R)
-        [~,iR] = max([pr_R(vl_R).Area]);
-        cx_R   = pr_R(vl_R(iR)).Centroid(1) + hw;
-    end
-end
 
 function val = obter_campo(s, campo, default)
 % Retorna s.campo se existir, senão retorna default.

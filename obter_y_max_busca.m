@@ -16,6 +16,9 @@ function y_max_busca_ativo = obter_y_max_busca(freq_atual, y_max_busca_roi, y_ma
 % Extraído do BLOCO 4.0 do COD_IRPHE (fatoração V12).
 
     y_max_busca_ativo = y_max_busca_roi;
+    % Se a tabela estiver vazia (todos os overrides comentados), pula a busca
+    if isempty(y_max_busca_freq), return; end
+
     idx_ymax = find(strcmp(y_max_busca_freq(:,1), freq_atual));
     if ~isempty(idx_ymax)
         y_max_busca_ativo = y_max_busca_freq{idx_ymax, 2};
