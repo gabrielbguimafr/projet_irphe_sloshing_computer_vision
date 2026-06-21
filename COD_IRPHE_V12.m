@@ -241,8 +241,10 @@ media_maior_amp_mm_array      = zeros(length(freq), 1);
 media_menor_amp_mm_array      = zeros(length(freq), 1);
 media_altura_mm_array         = zeros(length(freq), 1);
 media_deslocamento_cm_array   = zeros(length(freq), 1);
+media_deslocamento_cm_y_array = zeros(length(freq), 1);   % CM VERTICAL (Y): |Δ| médio por freq (mm)
 fase_graus_array              = zeros(length(freq), 1);
 amplitude_total_cm_pct_array  = zeros(length(freq), 1);
+amplitude_total_cm_y_pct_array = zeros(length(freq), 1);  % CM VERTICAL (Y): Ŷ(%) = semi-amplitude / h_agua
 
 % Amplitudes da superfície livre em % da largura do tanque
 media_crista_pct_array        = zeros(length(freq), 1);   % ζ_crista / w * 100  (positivo)
@@ -534,6 +536,7 @@ for j = 1:length(freq)
     amp_left_time       = NaN(nFrames, 1);
     amp_right_time      = NaN(nFrames, 1);
     deslocamento_cm     = NaN(nFrames, 1);
+    deslocamento_cm_y   = NaN(nFrames, 1);   % CM vertical (Y) por frame (mm, +=sobe)
     posicao_tanque_time = NaN(nFrames, 1);
     posicao_global_time = NaN(nFrames, 1);
     maior_amp_por_frame = NaN(nFrames, 1);
@@ -1062,6 +1065,8 @@ for j = 1:length(freq)
         delta_h = y_ref_local - perfil;   % ζ em pixels
         surface_profiles(k, :) = delta_h;
 
+        y_cm_row_vis = NaN;   % posição vertical (px ROI) do CM p/ visualização do ponto azul
+
         if ~isnan(mid_col_frame)
             % Coordenadas X relativas ao centro do tanque (pixels)
             x_coords_relative = (1:w_roi_ativo) - mid_col_frame;
@@ -1084,8 +1089,42 @@ for j = 1:length(freq)
 
                 x_cm_relativo_px = momento / denominador_frame;
                 deslocamento_cm(k) = x_cm_relativo_px * px_to_mm_video;
+
+                % ----------------------------------------------------------
+                % CENTRO DE MASSA VERTICAL (Y) — centroide REAL da área
+                %
+                % Diferente do CM horizontal (que usa normalização estática
+                % pela eq. 7.1 do artigo), o CM vertical é o centroide
+                % verdadeiro da seção de água: divide-se pela ÁREA REAL de
+                % água (Σ coluna_agua), não pela área estática.
+                %
+                % Geometria (coords da ROI, y cresce para BAIXO):
+                %   fundo_row    = y_ref_local + altura_estatica_px   (fixo)
+                %   coluna_agua_i = fundo_row - perfil_i              (altura)
+                %   y_centro_i   = fundo_row - coluna_agua_i/2        (meio da coluna)
+                %
+                % Y_cm = Σ(coluna_agua_i · y_centro_i) / Σ(coluna_agua_i)
+                %
+                % Deslocamento relativo ao repouso (centroide estático em
+                % y_ref_local + altura_estatica_px/2), convertido para mm.
+                % Sinal: POSITIVO = CM subiu (acima do repouso). Como a linha
+                % da ROI cresce para baixo, usamos (estático - atual).
+                % ----------------------------------------------------------
+                fundo_row     = y_ref_local + altura_estatica_px;
+                y_centro_cols = fundo_row - coluna_agua_px / 2;   % px ROI, por coluna
+                area_total_px = sum(coluna_agua_px(valid));
+
+                if area_total_px > 0
+                    y_cm_row        = sum(coluna_agua_px(valid) .* y_centro_cols(valid)) / area_total_px;
+                    y_cm_row_static = y_ref_local + altura_estatica_px / 2;
+                    deslocamento_cm_y(k) = (y_cm_row_static - y_cm_row) * px_to_mm_video;
+                    y_cm_row_vis = y_cm_row;   % posição vertical absoluta do CM (px ROI) p/ o ponto azul
+                else
+                    deslocamento_cm_y(k) = NaN;
+                end
             else
-                deslocamento_cm(k) = NaN;
+                deslocamento_cm(k)   = NaN;
+                deslocamento_cm_y(k) = NaN;
             end
         end
 
@@ -1186,9 +1225,21 @@ for j = 1:length(freq)
                 plot(centroid_R(1), centroid_R(2) + offset_y, 'go', 'MarkerSize', 5, 'LineWidth', 2);
             end
 
+            % Ponto azul = CENTRO DE MASSA 2D real do líquido.
+            %   X: centro do tanque + deslocamento horizontal do CM
+            %   Y: posição vertical absoluta do CM (y_cm_row_vis), de modo que
+            %      o ponto também oscila verticalmente (sobe/desce com o CM).
+            % O CM vertical fica no meio da coluna de água (abaixo de y_ref) e
+            % oscila a ~2× a frequência de excitação (mode-1: volume conservado).
+            % Fallback p/ y_ref_local se o CM vertical não foi calculado no frame.
             if ~isnan(deslocamento_cm(k))
-                cm_plot = mid_col_frame + (deslocamento_cm(k) / px_to_mm_video);
-                plot(cm_plot, y_ref_local, 'bo', 'MarkerFaceColor', 'b', 'MarkerSize', 6);
+                cm_plot_x = mid_col_frame + (deslocamento_cm(k) / px_to_mm_video);
+                if ~isnan(y_cm_row_vis)
+                    cm_plot_y = y_cm_row_vis;
+                else
+                    cm_plot_y = y_ref_local;
+                end
+                plot(cm_plot_x, cm_plot_y, 'bo', 'MarkerFaceColor', 'b', 'MarkerSize', 6);
             end
 
             title(sprintf('Frame %d | y\\_ref=%d | L=%d R=%d | %s/%s', ...
@@ -1239,8 +1290,13 @@ for j = 1:length(freq)
     offset_dc   = mean(cm_janela, 'omitnan');
     deslocamento_cm_corrigido = deslocamento_cm - offset_dc;
 
-    fprintf('  Offset DC CM removido: %.4f mm | ref_dots_x: %.2f px\n', ...
-        offset_dc, ref_dots_x_calculada);
+    % Offset DC do CM VERTICAL (Y): mesma lógica do CM horizontal
+    cm_y_janela = deslocamento_cm_y(frame_inicial:frame_final);
+    offset_dc_y = mean(cm_y_janela, 'omitnan');
+    deslocamento_cm_y_corrigido = deslocamento_cm_y - offset_dc_y;
+
+    fprintf('  Offset DC CM removido: %.4f mm | CM-Y: %.4f mm | ref_dots_x: %.2f px\n', ...
+        offset_dc, offset_dc_y, ref_dots_x_calculada);
 
     % =====================================================================
     % BLOCO 4.6 — CALCULO DA FASE (Bäuerlein & Avila 2021, eq. 4.5-4.8)
@@ -1355,6 +1411,38 @@ for j = 1:length(freq)
     fprintf('  X_hat semi = %.2f mm  ->  X_hat = %.2f%%\n', x_hat_mm, amplitude_total_cm_pct_array(j));
 
     % =====================================================================
+    % BLOCO 4.7-Y — AMPLITUDE DO CM VERTICAL: Y_hat = semi-amplitude / base
+    % Mesma lógica do X_hat, mas a NORMALIZAÇÃO é pela ALTURA D'ÁGUA estática
+    % (h_agua_mm), pois o movimento é vertical. Para comparar diretamente com
+    % o X (normalizado pela largura), troque norm_base_y_mm por w_tanque_mm.
+    norm_base_y_mm = h_agua_mm;   % base de normalização do Ŷ(%) (vertical)
+
+    cm_y_janela_corrigida = deslocamento_cm_y_corrigido(frame_inicial:frame_final);
+    cm_y_limpo = cm_y_janela_corrigida(~isnan(cm_y_janela_corrigida));
+
+    if length(cm_y_limpo) > 10
+        amp_estimada_y     = (max(cm_y_limpo) - min(cm_y_limpo)) / 2;
+        min_proeminencia_y = max(0.05, 0.10 * amp_estimada_y);
+
+        [pks_y, ~] = findpeaks( cm_y_limpo, 'MinPeakProminence', min_proeminencia_y);
+        if isempty(pks_y), pks_y = max(cm_y_limpo); end
+
+        [vls_y, ~] = findpeaks(-cm_y_limpo, 'MinPeakProminence', min_proeminencia_y);
+        if isempty(vls_y), vls_y = -min(cm_y_limpo); end
+
+        y_hat_semi_pos = mean(pks_y);
+        y_hat_semi_neg = mean(vls_y);
+        y_hat_mm = (y_hat_semi_pos + y_hat_semi_neg) / 2;
+
+        amplitude_total_cm_y_pct_array(j) = (y_hat_mm / norm_base_y_mm) * 100;
+    else
+        y_hat_mm = NaN;
+        amplitude_total_cm_y_pct_array(j) = NaN;
+    end
+
+    fprintf('  Y_hat semi = %.2f mm  ->  Y_hat = %.2f%%\n', y_hat_mm, amplitude_total_cm_y_pct_array(j));
+
+    % =====================================================================
     % BLOCO 4.8 — MEDIAS POR VIDEO (cristas, vales, CM)
     maior_amp_mm = maior_amp_por_frame * px_to_mm_video;
     menor_amp_mm = menor_amp_por_frame * px_to_mm_video;
@@ -1375,6 +1463,8 @@ for j = 1:length(freq)
     media_altura_mm_array(j)    = media_maior_amp_mm_array(j) - media_menor_amp_mm_array(j);
     cm_abs = abs(deslocamento_cm_corrigido(~isnan(deslocamento_cm_corrigido)));
     media_deslocamento_cm_array(j) = mean(cm_abs);
+    cm_y_abs = abs(deslocamento_cm_y_corrigido(~isnan(deslocamento_cm_y_corrigido)));
+    media_deslocamento_cm_y_array(j) = mean(cm_y_abs);
 
     % Normaliza pela largura do tanque → ζ/w (%)
     %   Cristas: positivo (superfície acima do repouso)
@@ -1403,6 +1493,7 @@ for j = 1:length(freq)
     plot_amp_lr(tempo, amp_left_time_corrigido, amp_right_time_corrigido, output_folder, freq{j});       % F2
     plot_cristas_vales(tempo, maior_amp_pct_time, menor_amp_pct_time, output_folder, freq{j});            % F3
     plot_cm(tempo, deslocamento_cm_corrigido, output_folder, freq{j});                                    % F5
+    plot_cm_y(tempo, deslocamento_cm_y_corrigido, output_folder, freq{j});                                % F5-Y
     plot_tanque(tempo, posicao_tanque_mm_zero, output_folder, freq{j});                                   % F_tanque
     plot_histerese(posicao_tanque_mm_zero, deslocamento_cm_corrigido, output_folder, freq{j});            % F8
 
@@ -1414,6 +1505,11 @@ for j = 1:length(freq)
     data_com_tanque = [tempo', deslocamento_cm_corrigido];
     save(fullfile(output_folder_dat, "dados_movimento_cm_" + freq(j) + ".dat"), ...
         'data_com_tanque', '-ascii');
+
+    % Movimento do CM VERTICAL (Y) (F5-Y): [tempo, deslocamento_cm_y]
+    data_cm_y = [tempo', deslocamento_cm_y_corrigido];
+    save(fullfile(output_folder_dat, "dados_movimento_cm_y_" + freq(j) + ".dat"), ...
+        'data_cm_y', '-ascii');
     save(fullfile(output_folder_dat, "dados_amplitudes_" + freq(j) + ".dat"), ...
         'media_maior_amp_mm_array', '-ascii');
 
@@ -1447,6 +1543,8 @@ for j = 1:length(freq)
             output_folder);                                                  % F9 parcial
         plot_curva_cm(freq_num_acum, amplitude_total_cm_pct_array(1:j), ...
             f1_hz, output_folder);                                          % F10 parcial
+        plot_curva_cm_y(freq_num_acum, amplitude_total_cm_y_pct_array(1:j), ...
+            f1_hz, output_folder);                                          % F10-Y parcial
     catch ME
         warning('Plot comparativo incremental falhou (%s) — continuando.', ...
             ME.message);
@@ -1454,17 +1552,20 @@ for j = 1:length(freq)
 
     % Salvamento incremental dos .dat agregados (sobrescrevem a cada freq)
     data_cm_pct_partial   = [freq_num_acum', amplitude_total_cm_pct_array(1:j)];
+    data_cm_y_pct_partial = [freq_num_acum', amplitude_total_cm_y_pct_array(1:j)];
     data_superficie_partial = [freq_num_acum', ...
         media_crista_pct_array(1:j), media_vale_pct_array(1:j), ...
         media_altura_pct_array(1:j)];
     data_fase_partial     = [freq_num_acum', fase_graus_array(1:j)];
     save(fullfile(output_folder_dat, "dados_cm_total_percent.dat"),   'data_cm_pct_partial',     '-ascii');
+    save(fullfile(output_folder_dat, "dados_cm_y_total_percent.dat"), 'data_cm_y_pct_partial',   '-ascii');
     save(fullfile(output_folder_dat, "dados_superficie_percent.dat"), 'data_superficie_partial', '-ascii');
     save(fullfile(output_folder_dat, "dados_fase.dat"),               'data_fase_partial',       '-ascii');
 
     close all;
     clear maior_amp_mm menor_amp_mm amp_left_time amp_right_time surface_profiles ...
-          deslocamento_cm deslocamento_cm_corrigido posicao_tanque_mm_zero cm_janela cm_limpo;
+          deslocamento_cm deslocamento_cm_corrigido posicao_tanque_mm_zero cm_janela cm_limpo ...
+          deslocamento_cm_y deslocamento_cm_y_corrigido cm_y_janela cm_y_limpo;
 
 end % fim do loop de frequências
 
@@ -1503,13 +1604,21 @@ plot_diagrama_fase(freq_num, fase_graus_array, output_folder);   % F9
 % -------------------------------------------------------------------------
 plot_curva_cm(freq_num, amplitude_total_cm_pct_array, f1_hz, output_folder);   % F10
 
+% -------------------------------------------------------------------------
+% F10-Y: Curva de resposta do CM VERTICAL
+%        Eixo Y: Y_hat (%) = semi-amplitude do CM vertical / altura d'água
+% -------------------------------------------------------------------------
+plot_curva_cm_y(freq_num, amplitude_total_cm_y_pct_array, f1_hz, output_folder);   % F10-Y
+
 
 % =========================================================================
 % BLOCO 6 — SALVAMENTO FINAL DOS DADOS
 % Colunas: [Omega, dado]
 % =========================================================================
 data_cm_pct            = [freq_num', amplitude_total_cm_pct_array];
+data_cm_y_pct          = [freq_num', amplitude_total_cm_y_pct_array];
 data_media_deslocamento= [freq_num', media_deslocamento_cm_array];
+data_media_deslocamento_y = [freq_num', media_deslocamento_cm_y_array];
 
 % Alturas da onda em mm E em % para facilitar comparação
 data_media_altura      = [freq_num', media_altura_mm_array, media_altura_pct_array];
@@ -1523,7 +1632,9 @@ data_superficie_pct    = [freq_num', media_crista_pct_array, ...
 data_fase              = [freq_num', fase_graus_array];
 
 save(fullfile(output_folder_dat, "dados_cm_total_percent.dat"),      'data_cm_pct',            '-ascii');
+save(fullfile(output_folder_dat, "dados_cm_y_total_percent.dat"),    'data_cm_y_pct',          '-ascii');
 save(fullfile(output_folder_dat, "dados_media_deslocamento_cm.dat"), 'data_media_deslocamento', '-ascii');
+save(fullfile(output_folder_dat, "dados_media_deslocamento_cm_y.dat"), 'data_media_deslocamento_y', '-ascii');
 save(fullfile(output_folder_dat, "dados_media_maior_menor.dat"),     'data_media_maior_menor',  '-ascii');
 save(fullfile(output_folder_dat, "dados_media_altura.dat"),          'data_media_altura',       '-ascii');
 save(fullfile(output_folder_dat, "dados_superficie_percent.dat"),    'data_superficie_pct',     '-ascii');
