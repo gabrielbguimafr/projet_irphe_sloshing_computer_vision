@@ -20,7 +20,7 @@ clear all; close all;
 % BLOCO 0 — PARÂMETROS QUE O USUÁRIO DEVE VERIFICAR/AJUSTAR
 % =========================================================================
 
-MOSTRAR_FRAMES = true;
+MOSTRAR_FRAMES = false;
 
 % --- Modo de detecção da superfície livre ---
 % 'hsv'   → gradiente HSV (canal selecionado por MODO_FILTRO abaixo)
@@ -45,7 +45,7 @@ MODO_DETECCAO = 'hsv';
 %                   Cores 0900 e 1150 são essencialmente idênticas; M_rise
 %                   funciona em ambos, mas M_zero_cross é mais robusto em
 %                   1150 onde o run-up forte causa descolamentos.
-MODO_FILTRO = 'M_zero_cross';
+MODO_FILTRO = 'V_drop';
 
 % --- Método de tracking dos dots ---
 % 'template'    → normxcorr2 com template extraído da calibração + refinamento
@@ -53,6 +53,16 @@ MODO_FILTRO = 'M_zero_cross';
 % 'morfologico' → blob escuro via threshold percentil + filtros (área, ecc).
 %                 Mais simples mas falha em setups de baixo contraste.
 METODO_DOTS = 'template';
+
+% --- Realce do dot para o template matching (setups creme/magenta) ---
+% false → canal vermelho puro (comportamento legado, ok p/ 4000 e 1465).
+% true  → realce_dot: projeção max(R,B) + bottom-hat, que separa o dot preto
+%         do creme E do magenta. Use em setups de baixo contraste.
+% IMPORTANTE: ao mudar este flag, RECALIBRE (CALIBRAR_PAREDES=true,
+% RECALIBRAR=true) — o template precisa ser extraído com o MESMO realce.
+% A validação no BLOCO 3.7 bloqueia se a calibração estiver com flag diferente.
+USAR_REALCE_DOT   = false;
+METODO_REALCE_DOT = 'tophat';   % 'tophat' (projeção + realce local) | 'canal'
 
 % Cor do overlay translúcido sobre o líquido (R,G,B em 0..255). Visual apenas.
 % Pode personalizar conforme o setup (âmbar para V_drop, púrpura para S_rise).
@@ -86,15 +96,15 @@ CALIBRAR_PAREDES = false;   % mude para false após a primeira calibração
 % Offsets default (px do centro até cada parede interna).
 % Usados apenas se o .mat não existir e CALIBRAR_PAREDES = false.
 % Sinal: esquerda é negativo, direita é positivo.
-offset_L_default = -576;   % ajuste com base na geometria do seu setup
-offset_R_default = +572;
+offset_L_default = -586;   % ajuste com base na geometria do seu setup
+offset_R_default =  574;
 
 % Margem de proteção (px) dentro de cada parede calibrada.
 % Maior (20-30 px) para escapar do menisco do vidro, onde a água "sobe"
 % e cria gradientes de cor verticais que podem ser mais fortes que a
 % transição ar→água horizontal — fazendo a detecção mergulhar dentro
 % da água nas colunas perto da parede.
-margem_parede_px = 8;
+margem_parede_px = 2;
 
 % --- Visualização ---
 VIS_COLORIDA = true;
@@ -111,7 +121,7 @@ alpha_vis    = 0.55;
 RECALIBRAR = true;    % rode com true para regerar o .mat após corrigir parâmetros; depois pode voltar para false
 
 % Vídeo de decaimento usado para calibração
-video_decaimento = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\064_1150_1040d.mp4';
+video_decaimento = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_1030d.mp4';
 
 % Instante (s) em que o motor para no vídeo de decaimento
 t_motor_para = 20.0;
@@ -128,7 +138,7 @@ t_repouso = 9999;
 % Os dots ocupam rows ~140-240 e o fundo escuro do tanque começa em torno
 % de row ~549. A busca cobre [y_dot_max - y_min + 20, y_max_busca_ativo],
 % i.e. abaixo dos dots e acima do fundo escuro.
-y_max_busca_roi = 650;
+y_max_busca_roi = 630;
 
 % Limite vertical por frequência (opcional).
 % Frequências nesta tabela substituem y_max_busca_roi para aquela freq.
@@ -138,18 +148,18 @@ y_max_busca_roi = 650;
 % Formato: {'freq_string', y_max_em_px_da_ROI; ...}
 % Frequências não listadas usam o default y_max_busca_roi.
 y_max_busca_freq = {
-    % '0900', 555;
-    % '0910', 555;
-    % '0920', 555;
-    % '0930', 555;
-    % '0940', 555;
-    % '0950', 555;
-    % '0960', 555;   % se necessário, descomentar — h_roi atual = 761
+    '0900', 555;
+    '0910', 555;
+    '0920', 555;
+    '0930', 555;
+    '0940', 555;
+    '0950', 555;
+    '0960', 555;   % se necessário, descomentar — h_roi atual = 761
 };
 
 % --- Dimensões físicas do tanque ---
 w_tanque_mm  = 500;
-h_agua_mm    = 115;
+h_agua_mm    = 146.5;
 
 dist_dots_mm = NaN;   % distância real entre dots (mm) — preencha se souber
 y_ref_override = NaN; % sobrescrita manual de y_ref_local (px na ROI)
@@ -159,28 +169,27 @@ y_ref_override = NaN; % sobrescrita manual de y_ref_local (px na ROI)
 % =========================================================================
 
 % --- ROI principal (janela da superfície livre) ---
-y_min = 1730;
-y_max = 2583;
-x_min = 273;  x_max = 1539;
+y_min = 1530;
+y_max = 2336;
+x_min = 170;  x_max = 1380;
 
 w_roi = x_max - x_min + 1;   % Largura da ROI: 1081 px
 % h_roi = y_max - y_min + 1;   % Altura da ROI:  1011 px
 
 % --- ROI secundária (faixa com os pontos de rastreamento) ---
-y_dot_min = 1960;
-y_dot_max = 2066;
+y_dot_min = 1790;
+y_dot_max = 1890;
 x_dot_min = x_min;
 x_dot_max = x_max;
-
 % --- Paths ---
 % freq = {'0900','0905','0910','0915','0920','0925','0930','0935', ...
-%  '0940','0945','0950','0955','0960','0970','0980','0990','1000','1010'};
-%  %4000
-% freq = {'0900','0910','0920','0930', '0940','0950','0960','0970','0980','0990',...
-        % '1000','1010','1030','1050','1070','1090','1110'};
+ % '0940','0945','0950','0955','0960','0970','0980','0990','1000','1010'};
+%  %4000R
+freq = {'0900','0910','0920','0930', '0940','0950','0960','0970','0980','0990',...
+        '1000','1010','1030','1050','1070','1090','1110'}; % 0.293
 
-freq = {'0960','0970','0980','0990','1000', '1010','1020','1030',...
-        '1040','1050','1080'}; % hauteur 1150
+% freq = {'0960','0970','0980','0990','1000', '1010','1020','1030',...
+%         '1040','1050','1080'}; % hauteur 1150
 
 % freq = {'0950','0960','0970','0980','0990','1000','1005', '1010','1015','1020',...
 %         '1030','1050','1080'}; % hauteur 1250
@@ -190,9 +199,9 @@ freq = {'0960','0970','0980','0990','1000', '1010','1020','1030',...
 
 % freq = {'0970','0980','0990','1000', '1010','1015','1020','1025','1030','1035',...
         % '1040','1050','1060','1080','1100'};
-
-output_folder     = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\imagens\';
-output_folder_dat = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\dados_brutos\';
+% freq = {'1030d'};
+output_folder     = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\imagens\';
+output_folder_dat = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\dados_brutos\';
 
 % =========================================================================
 % BLOCO 2 — JANELAS TEMPORAIS (regime estacionário)
@@ -202,9 +211,9 @@ output_folder_dat = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\dados_b
 % t_inicio = [90,   90,  60,  50,  50,  50,  50,  60,  50,  60,  90,  60,  50,  40,  40,  40,  40,  40];
 % t_final  = [140, 140, 110,  90,  90,  95,  95,  95,  80,  80, 140, 100,  80,  60,  60,  65,  70,  65];
 
-%         0900  0910 0920 0930 0940 0950 0960 0970 0980 0990 1000 1010 1030 1050 1070 1090 1110
-% t_inicio = [40,   15,  30,  40,  40,  40,  40,  70,  70,  70,  70,  40,   5,   5,   5,   5,   5];
-% t_final  = [90,   60,  60,  65,  60,  60,  59, 120, 120, 120, 140,  60,  20,  30,  32,  31,  30];
+%         0900  0910 0920 0930 0940 0950 0960 0970 0980 0990 1000 1010 1030 1050 1070 1090 1110 
+t_inicio = [40,   15,  30,  40,  40,  40,  40,  70,  70,  70,  70,  40,   5,   5,   5,   5,   5];
+t_final  = [90,   60,  60,  65,  60,  60,  59, 120, 120, 120, 140,  60,  20,  30,  32,  31,  30]; % 0.293
 
 %         0970  0980 0990 1000 1010 1015 1020 1025 1030 1035 1040 1050 1060 1080 1100
 % RATIO 0.18
@@ -213,12 +222,15 @@ output_folder_dat = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\dados_b
 
 %           960  0970 0980 0990 1000 1010 1020 1030 1040 1050 1080 
 % RATIO 0.23
-t_inicio = [ 10,   20,  20,  10,  10,  20,  10,  10,  10,  10,  10 ];
-t_final  = [ 40,   40,  40,  40,  40,  40,  40,  40,  40,  30,  40 ];
+% t_inicio = [ 10,   20,  20,  10,  10,  20,  10,  10,  10,  10,  10 ];
+% t_final  = [ 40,   40,  40,  40,  40,  40,  40,  40,  40,  30,  40 ];
+
+% t_inicio = [0];
+% t_final  = [80];
 
 %            0950  0960  0970 0980 0990 1000 1005 1010 1015 1020 1030 1050 1080
 % RATIO 0.25
-% t_inicio = [ 10,   20,   20,  10,  10,  20,  30,  30,  30,  30,  30,  10,  10];
+% t_inicio = [ 10,   20,   20,  10,  10,  20,  30,  30,  40,  30,  30,  10,  10];
 % t_final  = [ 40,   40,   40,  50,  50,  60,  90,  90,  70,  60,  60,  40,  40];
 
 %         0950  0960  0970 0980 0985 0990 0995 1000 1010 1020 1030 1050 1070 1110 
@@ -285,9 +297,11 @@ if isfile(arquivo_offsets) && ~CALIBRAR_PAREDES
 
 elseif CALIBRAR_PAREDES
     % Calibração interativa: 4 cliques (paredes + dots), gera templates
-    video_cal_paredes = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\064_1150_" + freq(1) + ".mp4"];
+    video_cal_paredes = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_" + freq(1) + ".mp4"];
     params_paredes.y_min     = y_min;     params_paredes.y_max     = y_max;
     params_paredes.x_min     = x_min;     params_paredes.x_max     = x_max;
+    params_paredes.usar_realce_dot   = USAR_REALCE_DOT;
+    params_paredes.metodo_realce_dot = METODO_REALCE_DOT;
     params_paredes.y_dot_min = y_dot_min; params_paredes.y_dot_max = y_dot_max;
     params_paredes.x_dot_min = x_dot_min; params_paredes.x_dot_max = x_dot_max;
 
@@ -365,6 +379,18 @@ if ~RECALIBRAR && isfile(arquivo_calib)
                  'com RECALIBRAR=true.'], y_dot_min, x_dot_min);
     end
 
+    % VALIDAÇÃO do realce: o template foi extraído com USAR_REALCE_DOT da
+    % calibração; a busca por frame DEVE usar o mesmo flag (senão o NCC cai).
+    cal_realce = false;
+    if isfield(S,'cal_usar_realce_dot'), cal_realce = logical(S.cal_usar_realce_dot); end
+    if cal_realce ~= USAR_REALCE_DOT
+        error(['Realce do dot INCOMPATÍVEL: calibração feita com ' ...
+               'USAR_REALCE_DOT=%d, mas o código está com %d. O template e a ' ...
+               'busca precisam do mesmo realce. Ajuste USAR_REALCE_DOT ou rode ' ...
+               'com CALIBRAR_PAREDES=true e RECALIBRAR=true.'], ...
+               cal_realce, USAR_REALCE_DOT);
+    end
+
     fprintf('Calibração carregada: y_ref=%d px | centro=%.1f px | px_to_mm=%.6f\n', ...
         y_ref_local, ref_centro_global, px_to_mm_calib);
     if isempty(template_L) || isempty(template_R)
@@ -382,6 +408,8 @@ else
     params_calib.y_max           = y_max;
     params_calib.x_min           = x_min;
     params_calib.x_max           = x_max;
+    params_calib.usar_realce_dot   = USAR_REALCE_DOT;
+    params_calib.metodo_realce_dot = METODO_REALCE_DOT;
     params_calib.y_dot_min       = y_dot_min;
     params_calib.y_dot_max       = y_dot_max;
     params_calib.x_dot_min       = x_dot_min;
@@ -403,7 +431,7 @@ else
     % Filtro HSV: passa a mesma flag/janela usadas no loop principal.
     % Garante que o y_ref calibrado seja consistente com a detecção do main.
     params_calib.modo_filtro     = MODO_FILTRO;
-    params_calib.janela_busca    = 250;   % era 150 — captura ondas rápidas em sloshing nonlinear
+    params_calib.janela_busca    = 200;   % era 150 — captura ondas rápidas em sloshing nonlinear
     % Templates dos dots vindos da calibração interativa de paredes — passa
     % para calibrar_por_decaimento usar template matching (mais robusto que
     % morfológico em setups de baixo contraste).
@@ -423,10 +451,12 @@ else
     % carregamento que o código atual usa a MESMA ROI (ver BLOCO 3.7 load).
     cal_y_dot_min = y_dot_min; cal_y_dot_max = y_dot_max;
     cal_x_dot_min = x_dot_min; cal_x_dot_max = x_dot_max;
+    cal_usar_realce_dot = USAR_REALCE_DOT;   % flag de realce usado no template
     save(arquivo_calib, 'y_ref_local','ref_centro_global','px_to_mm_calib', ...
         'ref_cx_L_rest','ref_cx_R_rest','ref_cy_L_rest','ref_cy_R_rest', ...
         'template_L','template_R', ...
-        'cal_y_dot_min','cal_y_dot_max','cal_x_dot_min','cal_x_dot_max');
+        'cal_y_dot_min','cal_y_dot_max','cal_x_dot_min','cal_x_dot_max', ...
+        'cal_usar_realce_dot');
     fprintf('Calibração salva em: %s\n', arquivo_calib);
 end
 
@@ -466,7 +496,7 @@ for j = 1:length(freq)
     % override da tabela se disponível, senão o default y_max_busca_roi.
     y_max_busca_ativo = obter_y_max_busca(freq{j}, y_max_busca_roi, y_max_busca_freq);
 
-    nom_video = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\064_1150_" + freq(j) + ".mp4"];
+    nom_video = ["C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1465\064_1465_" + freq(j) + ".mp4"];
     video     = VideoReader(nom_video);
     nFrames   = floor(video.Duration * video.FrameRate);
 
@@ -490,8 +520,8 @@ for j = 1:length(freq)
     if ~isnan(dist_dots_mm)
         video.CurrentTime = 0;
         frame_cal = readFrame(video);
-        gray_cal  = frame_cal(:, :, 1);
-        roi_dots_cal = gray_cal(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
+        roi_dots_cal = realce_dot(frame_cal(y_dot_min:y_dot_max, x_dot_min:x_dot_max, :), ...
+                                  USAR_REALCE_DOT, METODO_REALCE_DOT);
 
         opts_cal.threshold_metodo = 'percentil';
         opts_cal.threshold_pct    = 1;
@@ -532,7 +562,11 @@ for j = 1:length(freq)
     % =====================================================================
     % BLOCO 4.3 — INICIALIZAÇÃO DE VETORES
     % =====================================================================
-    surface_profiles    = NaN(nFrames, w_roi_ativo);
+    % surface_profiles (campo ζ(x,t) completo) REMOVIDO: era alocado como
+    % NaN(nFrames, w_roi_ativo) — dezenas de MB por vídeo — e preenchido a
+    % CADA frame, porém NUNCA era lido, plotado ou salvo. Custo puro (alocação
+    % grande + escrita de linha por frame). Se precisar do campo no futuro,
+    % realoque aqui e restaure a escrita na PARTE 4 (marcada com comentário).
     amp_left_time       = NaN(nFrames, 1);
     amp_right_time      = NaN(nFrames, 1);
     deslocamento_cm     = NaN(nFrames, 1);
@@ -635,7 +669,10 @@ for j = 1:length(freq)
         if k < frame_inicial
             continue;   % pula frames antes da janela de análise
         end
-        gray  = frame(:, :, 1);
+        % (gray = frame(:,:,1) removido daqui: no caminho ativo 'hsv'+colorida
+        %  ele não é usado. Os ramos que precisam do canal vermelho — Canny e
+        %  visualização cinza — recortam frame(...,1) direto, evitando uma
+        %  cópia de canal inteiro por frame.)
 
         % ==================================================================
         % PARTE 1: RASTREAMENTO DO TANQUE
@@ -646,7 +683,10 @@ for j = 1:length(freq)
         %                   Recomendado para setups creme/púrpura.
         %   'morfologico' — blob detection (detectar_dots.m). Fallback.
         % ==================================================================
-        roi_dots = gray(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
+        % roi_dots com realce opcional (flag USAR_REALCE_DOT). Com flag=false
+        % retorna o canal vermelho do recorte = idêntico ao gray legado.
+        roi_dots = realce_dot(frame(y_dot_min:y_dot_max, x_dot_min:x_dot_max, :), ...
+                              USAR_REALCE_DOT, METODO_REALCE_DOT);
 
         % ============ RE-AQUISIÇÃO DOS DOTS (1º frame do vídeo) ============
         % A posição média (DC) dos dots difere entre vídeos. Localiza os dots
@@ -963,7 +1003,7 @@ for j = 1:length(freq)
             det_params.perfil_anterior  = perfil_anterior;
             det_params.y_ref_local      = y_ref_local;
             det_params.y_max_busca      = y_max_busca_ativo;
-            det_params.janela_busca     = 250;
+            det_params.janela_busca     = 200;
 
             perfil = detectar_superficie(frame_roi_rgb, det_params);
 
@@ -976,7 +1016,7 @@ for j = 1:length(freq)
 
         else
             % --- Modo Canny (fallback) ---
-            roi_gray     = gray(y_min:y_max, x_min_roi:x_max_roi);
+            roi_gray     = frame(y_min:y_max, x_min_roi:x_max_roi, 1);
             roi_vis      = repmat(roi_gray, [1,1,3]);
             roi_filtered = imgaussfilt(roi_gray, 2);
             bw_edges     = edge(roi_filtered, 'Canny', [0.02 0.1]);
@@ -1037,7 +1077,10 @@ for j = 1:length(freq)
         % preenchimento mágenta exibir "stripes" escuros nas colunas onde o
         % filloutliers corrigiu detecções espúrias — mesmo com a linha vermelha
         % (perfil final) correta. Agora a máscara reflete a detecção final.
-        if strcmp(MODO_DETECCAO, 'hsv')
+        % mascara_liq só é consumida na visualização (PARTE 5, dentro de
+        % MOSTRAR_FRAMES). Reconstruí-la quando MOSTRAR_FRAMES=false era custo
+        % puro (loop por coluna + alocação por frame). Guardado pela flag.
+        if MOSTRAR_FRAMES && strcmp(MODO_DETECCAO, 'hsv')
             mascara_liq = false(h_roi_ativo, w_roi_ativo);
             for col = col_L_frame:col_R_frame
                 if ~isnan(perfil(col))
@@ -1063,7 +1106,8 @@ for j = 1:length(freq)
         % artigo de Bäuerlein & Avila (2021).
         % ==================================================================
         delta_h = y_ref_local - perfil;   % ζ em pixels
-        surface_profiles(k, :) = delta_h;
+        % (surface_profiles(k,:) = delta_h removido — ver BLOCO 4.3: a matriz
+        %  nunca era lida/salva. Restaure esta linha se for usar o campo ζ(x,t).)
 
         y_cm_row_vis = NaN;   % posição vertical (px ROI) do CM p/ visualização do ponto azul
 
@@ -1198,7 +1242,7 @@ for j = 1:length(freq)
             end
                 imshow(img_vis); hold on;
             else
-                roi_show = gray(y_min:y_max, x_min_roi:x_max_roi);
+                roi_show = frame(y_min:y_max, x_min_roi:x_max_roi, 1);
                 imshow(roi_show); hold on;
                 xline(col_L_frame, 'Color', [0.3 0.8 1], 'LineWidth', 1.5);
                 xline(col_R_frame, 'Color', [0.3 0.8 1], 'LineWidth', 1.5);
@@ -1534,7 +1578,7 @@ for j = 1:length(freq)
     % esperar todo o loop terminar. O BLOCO 5 final serve só para gerar o
     % plot completo (overwrite com todas as freqs) caso o loop complete.
     % =====================================================================
-    freq_num_acum = cellfun(@(f) str2double(f)/1000, freq(1:j));
+    freq_num_acum = cellfun(@(f) str2double(regexprep(f,'[^\d.]',''))/1000, freq(1:j));
     try
         plot_curva_resposta(freq_num_acum, ...
             media_crista_pct_array(1:j), media_vale_pct_array(1:j), ...
@@ -1563,7 +1607,7 @@ for j = 1:length(freq)
     save(fullfile(output_folder_dat, "dados_fase.dat"),               'data_fase_partial',       '-ascii');
 
     close all;
-    clear maior_amp_mm menor_amp_mm amp_left_time amp_right_time surface_profiles ...
+    clear maior_amp_mm menor_amp_mm amp_left_time amp_right_time ...
           deslocamento_cm deslocamento_cm_corrigido posicao_tanque_mm_zero cm_janela cm_limpo ...
           deslocamento_cm_y deslocamento_cm_y_corrigido cm_y_janela cm_y_limpo;
 
@@ -1584,7 +1628,9 @@ end % fim do loop de frequências
 %             0.940, 0.945, 0.950, 0.955, 0.960, 0.970, 0.980, 0.990, 1.000, 1.010];
 
 % Ω adimensional para o eixo X: freq_string/1000 já é Ω (ex: '0900' → 0.900)
-freq_num = cellfun(@(f) str2double(f)/1000, freq);
+% regexprep remove sufixos não-numéricos (ex.: '1030d' → '1030') para que o
+% caso de decaimento ('d') não vire NaN e quebre os xlim dos plots.
+freq_num = cellfun(@(f) str2double(regexprep(f,'[^\d.]',''))/1000, freq);
 
 % F4: Curva de resposta da superfície livre
 %     Eixo Y: ζ/w (%)  — cristas e vales (magnitudes)

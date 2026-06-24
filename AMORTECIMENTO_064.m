@@ -18,16 +18,16 @@ clear all; close all;
 % =========================================================================
 
 % --- Caminhos dos arquivos de dados ---
-pasta_dados  = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\dados_brutos\';
-pasta_saida  = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\imagens\';
-sufixo_video = '1000d';   % <-- altere para o vídeo desejado
+pasta_dados  = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\dados_brutos\';
+pasta_saida  = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\imagens\';
+sufixo_video = '1040d';   % <-- altere para o vídeo desejado
 
 arquivo_cm     = fullfile(pasta_dados, ['dados_movimento_cm_'     sufixo_video '.dat']);
 arquivo_tanque = fullfile(pasta_dados, ['dados_movimento_tanque_' sufixo_video '.dat']);
 
 % --- Geometria física ---
 w_tanque_mm = 500;    % largura do tanque (mm)
-h_agua_mm   = 400;    % altura da água em repouso (mm)
+h_agua_mm   = 115;    % altura da água em repouso (mm)
 
 % --- Parâmetros do ajuste ---
 % Instante em que o motor é desligado (s).

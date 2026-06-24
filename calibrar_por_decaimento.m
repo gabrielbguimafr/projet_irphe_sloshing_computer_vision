@@ -89,6 +89,11 @@ seed_cy_L_in = obter_campo(params, 'ref_cy_L_seed',  NaN);
 seed_cy_R_in = obter_campo(params, 'ref_cy_R_seed',  NaN);
 usar_template_calib = ~isempty(tpl_L_in) && ~isempty(tpl_R_in);
 
+% Realce do dot (mesmo flag do V12) — aplicado em TODA extração de roi_dots
+% aqui, p/ manter consistência com o template e com a busca do loop principal.
+usar_realce = obter_campo(params, 'usar_realce_dot',   false);
+metodo_realce = obter_campo(params, 'metodo_realce_dot', 'tophat');
+
 y_min     = params.y_min;      y_max     = params.y_max;
 x_min     = params.x_min;      x_max     = params.x_max;
 y_dot_min = params.y_dot_min;  y_dot_max = params.y_dot_max;
@@ -130,7 +135,7 @@ fprintf('  Usando frames %d a %d (t ≈ %.1f s em diante)\n', ...
 fr_ref = read(vid, frame_repouso_ini);
 gray_r = fr_ref(:,:,1);
 
-roi_dots_r = gray_r(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
+roi_dots_r = realce_dot(fr_ref(y_dot_min:y_dot_max, x_dot_min:x_dot_max, :), usar_realce, metodo_realce);
 
 opts_dots_cal.threshold_metodo = 'percentil';
 opts_dots_cal.threshold_pct    = 1;
@@ -172,7 +177,7 @@ end
 for ki = 1:n_frames_calib
     fr_i    = read(vid, frame_repouso_ini + ki - 1);
     gray_i  = fr_i(:,:,1);
-    roi_d_i = gray_i(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
+    roi_d_i = realce_dot(fr_i(y_dot_min:y_dot_max, x_dot_min:x_dot_max, :), usar_realce, metodo_realce);
 
     if usar_template_calib
         opts_tpl.last_cx_L = last_cxL;  opts_tpl.last_cy_L = last_cyL;
@@ -261,7 +266,7 @@ if ~isempty(tpl_L_in) && ~isempty(tpl_R_in)
 else
     fr_tpl    = read(vid, frame_repouso_ini);
     gray_tpl  = fr_tpl(:,:,1);
-    roi_d_tpl = gray_tpl(y_dot_min:y_dot_max, x_dot_min:x_dot_max);
+    roi_d_tpl = realce_dot(fr_tpl(y_dot_min:y_dot_max, x_dot_min:x_dot_max, :), usar_realce, metodo_realce);
 
     template_L = extrair_template_dot(roi_d_tpl, ref_cx_L_rest, ref_cy_L_rest, TPL_HALF, 'L');
     template_R = extrair_template_dot(roi_d_tpl, ref_cx_R_rest, ref_cy_R_rest, TPL_HALF, 'R');

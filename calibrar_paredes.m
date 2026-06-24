@@ -36,7 +36,10 @@ function [offset_L_px, offset_R_px, mid_col_calib, ...
     % templates são extraídos)
     roi_rgb_cal = fr_cal(p.y_min:p.y_max, p.x_min:p.x_max, :);
     gray_full   = fr_cal(:,:,1);
-    roi_d_cal   = gray_full(p.y_dot_min:p.y_dot_max, p.x_dot_min:p.x_dot_max);
+    % roi_d_cal com o MESMO realce usado na busca por frame (flag do V12).
+    if isfield(p,'usar_realce_dot'), p_usar = p.usar_realce_dot; else, p_usar = false; end
+    if isfield(p,'metodo_realce_dot'), p_met = p.metodo_realce_dot; else, p_met = 'tophat'; end
+    roi_d_cal   = realce_dot(fr_cal(p.y_dot_min:p.y_dot_max, p.x_dot_min:p.x_dot_max, :), p_usar, p_met);
 
     % Offset y entre a ROI principal e a ROI dos dots (para converter cliques)
     y_offset_roi_to_dots = p.y_dot_min - p.y_min;

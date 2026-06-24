@@ -22,19 +22,19 @@ clear all; close all;
 % =========================================================================
 % BLOCO 0 — PARÂMETROS
 % =========================================================================
-pasta_dados = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\dados_brutos\';
-pasta_saida = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\imagens\';
+pasta_dados = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\dados_brutos\';
+pasta_saida = 'C:\Users\gabri\Desktop\Sloshing\0_64_por_cento\1150\imagens\';
 
 w_tanque_mm = 500;
-h_agua_mm   = 400;
+h_agua_mm   = 115;
 A_pct       = 0.64;
 A           = A_pct / 100;
 
 % delta1      = 0.0618;   % δ₁ (s⁻¹) do ensaio de decaimento
-delta1      = 0.0618;   % δ₁ (s⁻¹) do ensaio de decaimento
-eps_inicial = -60;
+delta1      = 0.0529;   % δ₁ (s⁻¹) do ensaio de decaimento
+eps_inicial = 1;
 eps_min     = -500;
-eps_max     =  50;
+eps_max     =  80;
 
 % =========================================================================
 % BLOCO 1 — CONSTANTES
